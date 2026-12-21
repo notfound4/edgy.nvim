@@ -421,16 +421,16 @@ function M.reconcile(edgebar)
   end
 end
 
----@param window Edgy.Window
+---@param active Edgy.Window
 ---@param amount integer
 ---@param individual "width"|"height"
 ---@param state Edgy.Resize.State
-local function transfer(window, amount, individual, state)
-  if amount == 0 or not window.visible or window:is_pinned() then
+local function transfer(active, amount, individual, state)
+  if amount == 0 or not active.visible or active:is_pinned() then
     return
   end
 
-  local edgebar = window.view.edgebar
+  local edgebar = active.view.edgebar
   local signature = membership_signature(edgebar)
   local manual = state.individual
   if manual and manual.signature ~= signature then
@@ -443,31 +443,18 @@ local function transfer(window, amount, individual, state)
     sizes[win.win] = get_size(win, individual)
   end
 
-  local active ---@type Edgy.Window?
-  local active_idx ---@type integer?
-  for idx, win in ipairs(edgebar.wins) do
-    if win == window then
-      active = win
-      active_idx = idx
-      break
-    end
-  end
-  if not active or not active_idx then
-    return
-  end
-
   local function eligible(win)
     return win.visible and not win:is_pinned() and win:is_valid()
   end
 
   local neighbors = {} ---@type Edgy.Window[]
-  for idx = active_idx + 1, #edgebar.wins do
+  for idx = active.idx + 1, #edgebar.wins do
     if eligible(edgebar.wins[idx]) then
       neighbors[#neighbors + 1] = edgebar.wins[idx]
       break
     end
   end
-  for idx = active_idx - 1, 1, -1 do
+  for idx = active.idx - 1, 1, -1 do
     if eligible(edgebar.wins[idx]) then
       neighbors[#neighbors + 1] = edgebar.wins[idx]
       break
@@ -503,9 +490,21 @@ end
 ---@param amount? number
 function M.resize(window, dim, amount)
   local edgebar = window.view.edgebar
+  -- A retained object may no longer be the window managed in this edgebar.
+  if Config.layout[edgebar.pos] ~= edgebar or edgebar.wins[window.idx] ~= window then
+    return
+  end
   local shared, individual = dimensions(edgebar)
   if dim ~= shared and dim ~= individual then
     return
+  end
+
+  -- Until layout refreshes membership, the list can still include a closed window or the previous tab.
+  local tab = vim.api.nvim_get_current_tabpage()
+  for _, win in ipairs(edgebar.wins) do
+    if not win:is_valid() or vim.api.nvim_win_get_tabpage(win.win) ~= tab then
+      return
+    end
   end
 
   for _, win in ipairs(edgebar.wins) do

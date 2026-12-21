@@ -1,6 +1,7 @@
 local api = vim.api
 local animate = require("edgy.animate")
 local config = require("edgy.config")
+local interactive = require("edgy.resize")
 local layout = require("edgy.layout")
 
 local project = "edgy_test_project"
@@ -64,6 +65,63 @@ local function resize(win, dim, delta)
   window(win):resize(dim, delta)
   -- Flush the normal layout entry point without depending on UI event timing.
   layout.update()
+end
+
+local function check_stale(ref, wins)
+  local function snapshot()
+    local ret = { states = vim.deepcopy(interactive.states), windows = {} }
+    for _, win in ipairs(wins) do
+      ret.windows[win] = {
+        width = api.nvim_win_get_width(win),
+        height = api.nvim_win_get_height(win),
+        edgy_width = vim.w[win].edgy_width,
+        edgy_height = vim.w[win].edgy_height,
+      }
+    end
+    return ret
+  end
+
+  local original = snapshot()
+  for _, win in ipairs(wins) do
+    vim.w[win].edgy_width = 42
+    vim.w[win].edgy_height = 7
+  end
+  local update = layout.update
+  local calls = 0
+  layout.update = function()
+    calls = calls + 1
+  end
+  local ok, err = pcall(function()
+    local failures = {}
+    for _, op in ipairs({ { "width", 3 }, { "height", 2 }, { "width" }, { "height" } }) do
+      local before = snapshot()
+      local called, failure = pcall(ref.resize, ref, unpack(op))
+      local label = op[1] .. (op[2] and " delta" or " reset")
+      if not called then
+        failures[#failures + 1] = label .. " errored: " .. tostring(failure)
+      end
+      if calls ~= 0 then
+        failures[#failures + 1] = label .. " called layout.update"
+      end
+      if not vim.deep_equal(before, snapshot()) then
+        failures[#failures + 1] = label .. " changed resize state, geometry, or window overrides"
+      end
+      calls = 0
+    end
+    assert.are.same({}, failures)
+  end)
+  layout.update = update
+  for _, win in ipairs(wins) do
+    vim.w[win].edgy_width = original.windows[win].edgy_width
+    vim.w[win].edgy_height = original.windows[win].edgy_height
+  end
+  assert(ok, err)
+end
+
+local function check_not_managed(win, pos)
+  for _, w in ipairs(bar(pos).wins) do
+    assert.are_not.equal(win, w.win)
+  end
 end
 
 local selected_case = vim.env.EDGY_TEST_CASE
@@ -225,6 +283,7 @@ describe("left interactive resize", function()
     local initial = dimensions("height", { a, b })
     resize(a, "width", 12)
     resize(a, "height", 4)
+    local retained = window(a)
     vim.cmd("tabnew")
     local t2 = api.nvim_get_current_tabpage()
     local c, d = pane(project), pane(symbols)
@@ -233,8 +292,18 @@ describe("left interactive resize", function()
     check("height", { c, d }, initial)
     resize(d, "width", 6)
     resize(c, "height", -2)
+    assert.are.equal(t1, api.nvim_win_get_tabpage(retained.win))
+    assert.are.equal(t2, api.nvim_get_current_tabpage())
+    check_not_managed(a)
+    check_stale(retained, { a, b, c, d })
     api.nvim_set_current_tabpage(t1)
     layout.update()
+    retained = window(a)
+    vim.cmd("noautocmd tabnext " .. api.nvim_tabpage_get_number(t2))
+    assert.are.equal(t2, api.nvim_get_current_tabpage())
+    assert.is_true(rawequal(retained, window(a)))
+    check_stale(retained, { a, b, c, d })
+    vim.cmd("noautocmd tabnext " .. api.nvim_tabpage_get_number(t1))
     check("width", { a, b }, { 32, 32 })
     check("height", { a, b }, { initial[1] + 4, initial[2] - 4 })
     bar():equalize()
@@ -250,6 +319,72 @@ describe("left interactive resize", function()
     assert.is_false(api.nvim_tabpage_is_valid(t2))
     check("width", { a, b }, { 20, 20 })
     check("height", { a, b }, initial)
+  end)
+
+  case("ignores a retained reference closed before layout refreshes membership", function()
+    local a, b = pane(project), pane(symbols)
+    setup({ project, symbols })
+    resize(a, "width", 8)
+    local retained = window(a)
+    api.nvim_win_close(a, true)
+    assert.is_false(api.nvim_win_is_valid(a))
+    assert.is_true(rawequal(retained, window(a)))
+    check_stale(retained, { b })
+    check_stale(window(b), { b })
+    layout.update()
+    resize(b, "width", 2)
+    check("width", { b }, { 30 })
+  end)
+
+  case("ignores a retained reference after its window becomes unmanaged", function()
+    local a, b = pane(project), pane(symbols)
+    setup({ project, symbols })
+    resize(a, "width", 8)
+    local retained = window(a)
+    vim.w[a].edgy_disable = true
+    layout.update()
+    assert.is_true(api.nvim_win_is_valid(a))
+    check_not_managed(a)
+    check_not_managed(a, "right")
+    check_stale(retained, { a, b })
+    resize(b, "width", 2)
+    check("width", { b }, { 30 })
+  end)
+
+  case("ignores a retained left reference after its window moves to the stock right edgebar", function()
+    local a, b = pane(project), pane(symbols)
+    setup({ project, symbols })
+    resize(a, "width", 8)
+    local retained = window(a)
+    vim.bo[api.nvim_win_get_buf(a)].filetype = right_ft
+    layout.update()
+    local fresh = window(a)
+    check_not_managed(a)
+    assert.is_true(rawequal(bar("right"), fresh.view.edgebar))
+    assert.is_false(rawequal(retained, fresh))
+    check_stale(retained, { a, b })
+    resize(a, "width", 6)
+    check("width", { a, b }, { 30, 28 })
+  end)
+
+  case("ignores a replaced reference with the same window ID and left edgebar", function()
+    local a, b = pane(project), pane(symbols)
+    setup({ project, settings, symbols })
+    resize(a, "width", 8)
+    local retained = window(a)
+    vim.bo[api.nvim_win_get_buf(a)].filetype = settings
+    layout.update()
+    local fresh = window(a)
+    assert.are.equal(retained.win, fresh.win)
+    assert.is_true(rawequal(retained.view.edgebar, fresh.view.edgebar))
+    assert.is_false(rawequal(retained, fresh))
+    local wins = { a, b }
+    check_stale(retained, wins)
+    local initial = dimensions("height", wins)
+    resize(a, "height", 2)
+    check("height", wins, { initial[1] + 2, initial[2] - 2 })
+    resize(a, "width", 2)
+    check("width", wins, { 30, 30 })
   end)
 
   case("resets one dimension independently, or both with equalize", function()
