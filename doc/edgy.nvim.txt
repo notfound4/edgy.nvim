@@ -88,9 +88,9 @@ CONFIGURATION                              *edgy.nvim-edgy.nvim-configuration*
       right = {}, ---@type (Edgy.View.Opts|string)[]
       top = {}, ---@type (Edgy.View.Opts|string)[]
     
-      ---@type table<Edgy.Pos, {size:integer | fun():integer, wo?:vim.wo}>
+      ---@type table<Edgy.Pos, {size:integer | fun():integer, wo?:vim.wo, interactive_resize?:boolean}>
       options = {
-        left = { size = 30 },
+        left = { size = 30, interactive_resize = false },
         bottom = { size = 10 },
         right = { size = 30 },
         top = { size = 10 },
@@ -223,6 +223,84 @@ EDGY.VIEW.OPTS ~
 
   wo          vim.wo?                        View-specific window options
   ---------------------------------------------------------------------------------------------
+
+INTERACTIVE RESIZING (LEFT EDGEBAR)                  *edgy.nvim-interactive-resize*
+
+The left edgebar has an opt-in, geometry-aware resize policy. This iteration
+requires animations to be disabled: >lua
+  require("edgy").setup({
+    animate = { enabled = false },
+    options = { left = { interactive_resize = true } },
+    -- Your existing views and other options...
+  })
+<
+Consumers continue to use `Window:resize(dim, amount?)`. A numeric amount
+changes the requested dimension. A nil amount resets only that dimension;
+`Edgebar:equalize()` resets both dimensions for the current tab and edgebar.
+
+The internal policy uses a shared dimension for the whole edgebar and an
+individual dimension for each pane. For left/right these are width/height;
+for top/bottom they are height/width. Activation and validation are currently
+limited to left.
+
+CONFIGURED MINIMUM SHARED SIZE ~
+
+`options.<pos>.size` remains the configured minimum for the shared dimension,
+not an exact size. A visible view's `view.size[shared]` is also a minimum.
+The effective minimum is the largest applicable configured value, as in stock
+Edgy. Manual resizing never intentionally targets a smaller value, and reset
+restores this lower-bounded sizing. Neovim may accept a smaller size when the
+editor is over-constrained; that accepted geometry becomes the next baseline.
+
+A view's `size[individual]` remains a requested individual size, not a new
+per-view minimum option.
+
+SHARED AND INDIVIDUAL RESIZING ~
+
+A shared resize starts from Neovim's accepted dimension and uses one manual
+value per tab and position. After all edgebars resize, the value is reconciled
+with accepted geometry. This avoids delayed reversal at either limit and
+prevents a stale sibling request from holding the edgebar open.
+
+An individual resize transfers space with the nearest visible, eligible pane
+below, then above. Hidden panes and pinned placeholders are skipped and retain
+their footprints. Growth is bounded by the neighbor's minimum; shrinking is
+bounded by the active pane's minimum. Only one neighbor participates per call.
+Partial transfers are clamped without cascading to a more distant pane, and
+other panes keep their sizes.
+
+Initial allocation reserves feasible minima before satisfying configured
+requests. With no winbars and a 36-line budget, two panes requesting
+`height = 0.5` plus an automatic third pane receive 18/17/1 lines. A winbar
+increases the corresponding Neovim minimum to two lines.
+
+RESET AND LIFECYCLE ~
+
+- `Window:resize(dim, nil)` resets only the specified shared or individual
+  dimension and recomputes configured sizing.
+- `Edgebar:equalize()` resets both dimensions for the current tab/bar.
+- Hide/show, close/reopen, reorder, and membership changes preserve the shared
+  manual size but reset individual manual sizes to configured allocation.
+- Terminal resize reconciles shared size with accepted geometry and refits
+  individual sizes to the new budget.
+- Tab switches restore tab-local sizes. Closed-tab state is pruned.
+
+Direct writes to `vim.w.edgy_width` or `vim.w.edgy_height` are not consumer
+inputs to this policy; use `Window:resize()` instead.
+
+CURRENT LIMITATIONS AND FUTURE EVOLUTIONS ~
+
+- Animation: with `animate.enabled = true`, Edgy warns once and retains stock
+  resizing. Animated target reconciliation is a future evolution.
+- Other positions: activation is deliberately gated to left. Enabling
+  right/top/bottom requires activation options and validation of their
+  shared/individual geometry, hidden-title footprints, competing bars,
+  lifecycle, and regressions. The consumer API does not need to change.
+- Configurable per-view minimum individual dimensions are a future evolution.
+  The current minimum is one line, or two with a winbar. Existing configurable
+  shared-dimension minima are preserved.
+- Persisting individual manual allocations across membership changes is a
+  future evolution. This iteration resets them and retains shared sizing.
 
 USAGE                                              *edgy.nvim-edgy.nvim-usage*
 

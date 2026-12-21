@@ -1,4 +1,5 @@
 local Config = require("edgy.config")
+local Resize = require("edgy.resize")
 local State = require("edgy.state")
 local Util = require("edgy.util")
 
@@ -160,6 +161,9 @@ function M.layout(opts)
         end
       end
     end
+  end)
+  M.foreach({ "left", "right", "bottom", "top" }, function(edgebar)
+    Resize.reconcile(edgebar)
   end)
   if require("edgy.animate").is_active() then
     return true

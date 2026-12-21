@@ -10,9 +10,9 @@ local defaults = {
   right = {}, ---@type (Edgy.View.Opts|string)[]
   top = {}, ---@type (Edgy.View.Opts|string)[]
 
-  ---@type table<Edgy.Pos, {size:integer, wo?:vim.wo}>
+  ---@type table<Edgy.Pos, {size:integer|fun():integer, wo?:vim.wo, interactive_resize?:boolean}>
   options = {
-    left = { size = 30 },
+    left = { size = 30, interactive_resize = false },
     bottom = { size = 10 },
     right = { size = 30 },
     top = { size = 10 },
@@ -139,6 +139,7 @@ function M.setup(opts)
       M.layout[pos] = Edgebar.new(pos, vim.tbl_deep_extend("force", options.options[pos], { views = views }))
     end
   end
+  require("edgy.resize").setup()
 
   if options.fix_win_height then
     require("edgy.hacks").setup()

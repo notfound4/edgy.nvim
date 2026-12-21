@@ -209,6 +209,11 @@ end
 ---@param dim "width" | "height"
 ---@param amount number? Defaults to 2
 function M:resize(dim, amount)
+  local Resize = require("edgy.resize")
+  if Resize.enabled(self.view.edgebar) then
+    return Resize.resize(self, dim, amount)
+  end
+
   local value = vim.w[self.win]["edgy_" .. dim] or self[dim]
   value = value + (amount or 0)
   if not amount or value == self[dim] then

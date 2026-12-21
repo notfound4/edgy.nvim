@@ -1,10 +1,12 @@
 local Editor = require("edgy.editor")
+local Resize = require("edgy.resize")
 local Util = require("edgy.util")
 local View = require("edgy.view")
 
 ---@class Edgy.Edgebar.Opts
 ---@field views (Edgy.View.Opts|string)[]
----@field size? number
+---@field size? number|fun():number
+---@field interactive_resize? boolean
 ---@field wo? vim.wo
 
 local wincmds = {
@@ -18,7 +20,8 @@ local wincmds = {
 ---@field pos Edgy.Pos
 ---@field views Edgy.View[]
 ---@field wins Edgy.Window[]
----@field size integer
+---@field size number|fun():number
+---@field interactive_resize boolean
 ---@field vertical boolean
 ---@field wo? vim.wo
 ---@field dirty boolean
@@ -50,6 +53,7 @@ function M.new(pos, opts)
   self.pos = pos
   self.views = {}
   self.size = opts.size or vertical and 30 or 10
+  self.interactive_resize = opts.interactive_resize or false
   self.vertical = vertical
   self.wins = {}
   self.visible = 0
@@ -186,7 +190,7 @@ function M:layout()
   if self.stop then
     return
   end
-  if vim.v.exiting ~= vim.NIL then
+  if vim.v.exiting ~= vim.NIL and vim.v.exiting ~= 0 then
     return
   end
   if not (self.dirty or #self.wins > 0) then
@@ -225,6 +229,9 @@ end
 function M:resize()
   if #self.wins == 0 then
     return
+  end
+  if Resize.enabled(self) then
+    return Resize.calculate(self)
   end
 
   -- always override these options before resizing
@@ -317,6 +324,7 @@ function M:open()
 end
 
 function M:equalize()
+  Resize.reset(self)
   for _, win in ipairs(self.wins) do
     vim.w[win.win].edgy_width = nil
     vim.w[win.win].edgy_height = nil
