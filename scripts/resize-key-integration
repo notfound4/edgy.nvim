@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Opt-in: bash scripts/resize-key-integration /path/to/UNX-snacks.nvim /path/to/snacks.nvim /path/to/trouble.nvim
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+if (( $# != 3 )); then
+  echo "Usage: bash scripts/resize-key-integration UNX_SNACKS_DIR SNACKS_DIR TROUBLE_DIR" >&2
+  exit 2
+fi
+export EDGY_KEY_ROOT="$root"
+export EDGY_KEY_UNX EDGY_KEY_SNACKS EDGY_KEY_TROUBLE
+EDGY_KEY_UNX=$(cd -- "$1" && pwd)
+EDGY_KEY_SNACKS=$(cd -- "$2" && pwd)
+EDGY_KEY_TROUBLE=$(cd -- "$3" && pwd)
+for file in "$EDGY_KEY_UNX/lua/UNX-snacks/init.lua" "$EDGY_KEY_SNACKS/lua/snacks/init.lua" \
+  "$EDGY_KEY_TROUBLE/lua/trouble/init.lua"; do
+  [[ -f "$file" ]] || { echo "Missing plugin file: $file" >&2; exit 2; }
+done
+for command in nvim tmux timeout; do
+  command -v "$command" >/dev/null || { echo "Missing dependency: $command" >&2; exit 2; }
+done
+
+tmp_parent=${TMPDIR:-/tmp/opencode}
+[[ -d "$tmp_parent" ]] || tmp_parent=/tmp
+tmp=$(mktemp -d "$tmp_parent/edgy-keys.XXXXXXXX")
+tmux_cmd=(tmux -f /dev/null -S "$tmp/tmux")
+cleanup() {
+  "${tmux_cmd[@]}" kill-server 2>/dev/null || true
+  rm -rf -- "${tmp:?}"
+}
+trap cleanup EXIT
+unset NVIM NVIM_APPNAME TMUX TMUX_PANE
+export TERM=xterm-256color
+
+rpc() {
+  timeout -k 1s 1s nvim --clean --server "$case_dir/nvim" --remote-expr \
+    "luaeval('_G.edgy_key_integration(_A)', '$1')"
+}
+
+wait_for() {
+  local result deadline=$(( SECONDS + 8 ))
+  while (( SECONDS < deadline )); do
+    result=
+    if [[ -S "$case_dir/nvim" ]]; then
+      result=$(rpc "$1" 2>/dev/null) || result=
+    fi
+    case "$result" in
+      ok) return 0 ;;
+      ""|pending) sleep 0.05 ;;
+      *) printf '%s: %s\n' "$1" "$result" >&2; return 1 ;;
+    esac
+  done
+  echo "Timed out: $1" >&2
+  return 1
+}
+
+send() {
+  "${tmux_cmd[@]}" send-keys -t resize "$@"
+}
+
+run_case() {
+  local first=$1 second=$2 pane key case_failed=0
+  "${tmux_cmd[@]}" new-session -d -s resize -x 140 -y 48 -c "$case_dir/workspace" \
+    nvim --clean -u NONE -i NONE --listen "$case_dir/nvim" -S "$root/tests/resize_key_integration.lua" || return 1
+  wait_for ready && send "$first" && wait_for "$first" && send "$second" && wait_for both || return 1
+  for pane in trouble explorer; do
+    wait_for "$pane" || return 1
+    for key in C-Up C-Down C-Right C-Left; do
+      wait_for "$key" && send "$key" F8 || return 1
+      if ! wait_for checked; then
+        case_failed=1
+      fi
+    done
+  done
+  return "$case_failed"
+}
+
+failed=0
+for kind in project config; do
+  for session in plain restored; do
+    for order in et te; do
+      label="$kind-$session-$order"
+      case_dir="$tmp/$label"
+      mkdir -p -- "$case_dir/workspace"
+      export EDGY_KEY_KIND="$kind" EDGY_KEY_SESSION="$session" EDGY_KEY_DIR="$case_dir"
+      export XDG_CONFIG_HOME="$case_dir/config" XDG_DATA_HOME="$case_dir/data"
+      export XDG_STATE_HOME="$case_dir/state" XDG_CACHE_HOME="$case_dir/cache"
+      echo "CASE $label (e=explorer, t=Trouble)"
+      if run_case "${order:0:1}" "${order:1:1}"; then
+        echo "PASS $label"
+      else
+        echo "FAIL $label" >&2
+        "${tmux_cmd[@]}" capture-pane -pt resize -S -12 >&2 || true
+        failed=1
+      fi
+      "${tmux_cmd[@]}" kill-server 2>/dev/null || true
+    done
+  done
+done
+exit "$failed"

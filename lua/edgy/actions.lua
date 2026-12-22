@@ -11,9 +11,11 @@ function M.setup(win)
   vim.b[buf].edgy_keys = true
   for key, action in pairs(Config.keys) do
     if action then
-      local ret = vim.fn.maparg(key, "n", false, true)
-      -- dont override existing mappings
-      if ret.buffer ~= 1 then
+      -- Registration can run while a different buffer has focus.
+      local has_local_mapping = vim.api.nvim_buf_call(buf, function()
+        return vim.fn.maparg(key, "n", false, true).buffer == 1
+      end)
+      if not has_local_mapping then
         vim.keymap.set("n", key, function()
           local current_win = require("edgy.editor").get_win()
           if current_win ~= nil then
