@@ -47,7 +47,7 @@ end
 function M.check_size(pos, wins)
   local size = nil ---@type number?
   for _, win in ipairs(wins) do
-    local s = pos == "left" or pos == "right" and vim.api.nvim_win_get_width(win) or vim.api.nvim_win_get_height(win)
+    local s = (pos == "left" or pos == "right") and vim.api.nvim_win_get_width(win) or vim.api.nvim_win_get_height(win)
     size = size == nil and s or size
     if size ~= s then
       return false
@@ -73,7 +73,9 @@ function M.needs_layout()
       end, M.get(pos))
 
       vim.list_extend(done, needed)
-      if not vim.deep_equal(needed, found) or not M.check_size(pos, found) then
+      -- Stock left layout historically skips the size check.
+      local check_shared = pos ~= "left" or Resize.enabled(edgebar)
+      if not vim.deep_equal(needed, found) or (check_shared and not M.check_size(pos, found)) then
         -- dd(pos, { needed = M.debug(needed), found = M.debug(found) })
         return true
       end
@@ -156,8 +158,12 @@ function M.layout(opts)
         updated = true
       end
       if not Config.animate.enabled then
-        for _, win in ipairs(edgebar.wins) do
-          win:apply_size()
+        if Resize.enabled(edgebar) then
+          Resize.apply(edgebar)
+        else
+          for _, win in ipairs(edgebar.wins) do
+            win:apply_size()
+          end
         end
       end
     end

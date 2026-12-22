@@ -13,9 +13,9 @@ local defaults = {
   ---@type table<Edgy.Pos, {size:integer|fun():integer, wo?:vim.wo, interactive_resize?:boolean}>
   options = {
     left = { size = 30, interactive_resize = false },
-    bottom = { size = 10 },
-    right = { size = 30 },
-    top = { size = 10 },
+    bottom = { size = 10, interactive_resize = false },
+    right = { size = 30, interactive_resize = false },
+    top = { size = 10, interactive_resize = false },
   },
   -- edgebar animations
   animate = {

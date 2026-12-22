@@ -8,11 +8,12 @@ local project = "edgy_test_project"
 local settings = "edgy_test_config"
 local symbols = "edgy_test_symbols"
 local right_ft = "edgy_test_right"
+local positions = { "left", "right", "top", "bottom" }
 local notify
 
-local function pane(ft)
+local function pane(ft, vertical)
   local main = api.nvim_get_current_win()
-  vim.cmd("belowright new")
+  vim.cmd(vertical and "botright 2vnew" or "belowright new")
   local win = api.nvim_get_current_win()
   vim.bo.bufhidden = "wipe"
   vim.bo.filetype = ft
@@ -25,8 +26,8 @@ local function bar(pos)
 end
 
 local function window(win)
-  for _, pos in ipairs({ "left", "right" }) do
-    for _, w in ipairs(bar(pos).wins) do
+  for _, pos in ipairs(positions) do
+    for _, w in ipairs(bar(pos) and bar(pos).wins or {}) do
       if w.win == win then
         return w
       end
@@ -64,6 +65,24 @@ end
 local function resize(win, dim, delta)
   window(win):resize(dim, delta)
   -- Flush the normal layout entry point without depending on UI event timing.
+  layout.update()
+end
+
+local function terminal_resize(columns)
+  local eventignore = vim.o.eventignore
+  vim.o.eventignore = "all"
+  vim.o.columns = columns
+  local fixed = {}
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    fixed[win] = vim.wo[win].winfixwidth
+    vim.wo[win].winfixwidth = false
+  end
+  -- Changing columns does not reflow an existing headless grid by itself.
+  vim.cmd("wincmd =")
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    vim.wo[win].winfixwidth = fixed[win]
+  end
+  vim.o.eventignore = eventignore
   layout.update()
 end
 
@@ -131,7 +150,116 @@ local function case(name, fn)
   end
 end
 
-describe("left interactive resize", function()
+local function axes(pos)
+  if pos == "left" or pos == "right" then
+    return "width", "height", 20, vim.o.lines - vim.o.cmdheight
+  end
+  return "height", "width", 6, vim.o.columns
+end
+
+local function setup_edges(edges, extra)
+  local opts = { options = {}, animate = { enabled = false }, wo = { winbar = false } }
+  for pos, edge in pairs(edges) do
+    local _, _, size = axes(pos)
+    opts[pos] = edge.views
+    opts.options[pos] = { size = size, interactive_resize = edge.active }
+  end
+  require("edgy").setup(vim.tbl_deep_extend("force", opts, extra or {}))
+end
+
+local function check_split_positions(pos, wins)
+  local shared, individual = axes(pos)
+  local axis = shared == "width" and "row" or "col"
+  local at = function(win)
+    return vim.fn.win_screenpos(win)[axis == "row" and 1 or 2]
+  end
+  for i = 2, #wins do
+    local previous = wins[i - 1]
+    assert.are.equal(at(previous) + api["nvim_win_get_" .. individual](previous) + 1, at(wins[i]))
+  end
+end
+
+local function exercise_edge(pos)
+  local shared, individual, base, span = axes(pos)
+  local a, b, c = pane(project), pane(settings), pane(symbols)
+  local wins = { a, b, c }
+  setup_edges({
+    [pos] = {
+      active = true,
+      views = {
+        { ft = project, size = { [shared] = base + 2, [individual] = span * 2 } },
+        { ft = settings, size = { [individual] = span * 2 } },
+        symbols,
+      },
+    },
+  })
+  for _, other in ipairs(positions) do
+    assert.are.equal(other == pos, interactive.enabled(bar(other)))
+  end
+  local budget = span - 2
+  local initial = { math.ceil((budget - 1) / 2), math.floor((budget - 1) / 2), 1 }
+  local minimum = base + 2
+  check(individual, wins, initial)
+  check_split_positions(pos, wins)
+  check(shared, wins, { minimum, minimum, minimum })
+
+  resize(b, individual, -4)
+  check(individual, wins, { initial[1], initial[2] - 4, 5 })
+  resize(b, individual, span) -- use only the next pane, even when it cannot supply the entire request
+  check(individual, wins, initial)
+  resize(b, individual, span) -- the next pane is now blocked; fall back to the previous pane
+  check(individual, wins, { 1, budget - 2, 1 })
+  resize(c, individual, 2)
+  check(individual, wins, { 1, budget - 4, 3 })
+  check_split_positions(pos, wins)
+
+  resize(a, shared, -span)
+  check(shared, wins, { minimum, minimum, minimum })
+  resize(c, shared, 2)
+  check(shared, wins, { minimum + 2, minimum + 2, minimum + 2 })
+  resize(a, shared, span * 10)
+  local max = api["nvim_win_get_" .. shared](a)
+  local grid = shared == "width" and vim.o.columns or vim.o.lines
+  assert.is_true(max > minimum + 2 and max < grid)
+  check(shared, wins, { max, max, max })
+  resize(c, shared, -2)
+  check(shared, wins, { max - 2, max - 2, max - 2 })
+  resize(a, shared)
+  check(shared, wins, { minimum, minimum, minimum })
+  check(individual, wins, { 1, budget - 4, 3 })
+  resize(a, shared, 3)
+  resize(c, individual)
+  check(shared, wins, { minimum + 3, minimum + 3, minimum + 3 })
+  check(individual, wins, initial)
+  resize(a, individual, -2)
+  bar(pos):equalize()
+  layout.update()
+  check(shared, wins, { minimum, minimum, minimum })
+  check(individual, wins, initial)
+end
+
+local function exercise_pair(pos)
+  local shared, individual, base, span = axes(pos)
+  local a, b = pane(project), pane(symbols)
+  local wins = { a, b }
+  setup_edges({ [pos] = { views = { project, symbols }, active = true } }, { wo = { winbar = true } })
+  local budget = span - 1
+  local minimum = individual == "height" and 2 or 1
+  assert.is_not.equal("", vim.wo[a].winbar)
+  check(individual, wins, { math.ceil(budget / 2), math.floor(budget / 2) })
+  resize(a, individual, span)
+  check(individual, wins, { budget - minimum, minimum })
+  resize(a, individual, -2)
+  check(individual, wins, { budget - minimum - 2, minimum + 2 })
+  resize(a, individual, -span)
+  check(individual, wins, { minimum, budget - minimum })
+  resize(a, individual, 2)
+  check(individual, wins, { minimum + 2, budget - minimum - 2 })
+  check(shared, wins, { base, base })
+  check_split_positions(pos, wins)
+end
+
+describe("interactive resize", function()
   before_each(function()
     notify = vim.notify
     vim.o.columns = 140
@@ -480,6 +608,257 @@ describe("left interactive resize", function()
     assert.are.equal(1, #warnings)
   end)
 
+  case("right clamps oversized splits and resizes either dimension independently", function()
+    exercise_edge("right")
+  end)
+
+  case("top clamps oversized splits and resizes either dimension independently", function()
+    exercise_edge("top")
+  end)
+
+  case("bottom clamps oversized splits and resizes either dimension independently", function()
+    exercise_edge("bottom")
+  end)
+
+  case("right two-pane transfers account for winbars at both limits", function()
+    exercise_pair("right")
+  end)
+
+  case("top two-pane transfers account for separators and minimum widths", function()
+    exercise_pair("top")
+  end)
+
+  case("bottom two-pane transfers account for separators and minimum widths", function()
+    exercise_pair("bottom")
+  end)
+
+  case("keeps collapsed and pinned horizontal footprints out of transfers", function()
+    local a, hidden, c = pane(project), pane(settings), pane(symbols)
+    setup_edges({
+      top = {
+        active = true,
+        views = {
+          project,
+          { ft = settings, title = "Config", collapsed = true },
+          { ft = "edgy_test_pin", title = "Pin", pinned = true },
+          symbols,
+        },
+      },
+    })
+    local pinned = assert(bar("top").views[3].pinned_win).win
+    local wins = { a, hidden, pinned, c }
+    local widths = dimensions("width", wins)
+    assert.are.same({ 9, 6 }, { widths[2], widths[3] })
+    assert.are.equal(vim.o.columns - 3, widths[1] + widths[2] + widths[3] + widths[4])
+    resize(hidden, "width", 2)
+    resize(pinned, "width", -2)
+    check("width", wins, widths)
+    resize(a, "width", -4)
+    check("width", wins, { widths[1] - 4, widths[2], widths[3], widths[4] + 4 })
+    check_split_positions("top", wins)
+  end)
+
+  case("mixes default and explicitly disabled stock edges with an opted-in top", function()
+    local top = { pane("edgy_top_a", true), pane("edgy_top_b", true) }
+    local right = { pane("edgy_right_a", true), pane("edgy_right_b", true) }
+    local bottom = { pane("edgy_bottom_a", true), pane("edgy_bottom_b", true) }
+    setup_edges({
+      top = { active = true, views = { "edgy_top_a", "edgy_top_b" } },
+      right = { views = { "edgy_right_a", "edgy_right_b" } },
+      bottom = { active = false, views = { "edgy_bottom_a", "edgy_bottom_b" } },
+    })
+    for _, pos in ipairs(positions) do
+      assert.are.equal(pos == "top", interactive.enabled(bar(pos)))
+    end
+    for _, pair in ipairs({ { "top", top }, { "right", right }, { "bottom", bottom } }) do
+      local pos, wins = unpack(pair)
+      local shared, _, base = axes(pos)
+      resize(wins[1], shared, 3)
+      resize(wins[2], shared, -1)
+      local expected = base + (pos == "top" and 2 or 3)
+      check(shared, wins, { expected, expected })
+    end
+    check("height", top, { 8, 8 })
+  end)
+
+  case("isolates four simultaneously active positions and equalizes only the selected edge", function()
+    local edges, panes = {}, {}
+    for _, pos in ipairs(positions) do
+      local first, second = "edgy_" .. pos .. "_a", "edgy_" .. pos .. "_b"
+      edges[pos] = { active = true, views = { first, second } }
+      panes[pos] = { pane(first, true), pane(second, true) }
+    end
+    setup_edges(edges)
+    for i, pos in ipairs(positions) do
+      assert.is_true(interactive.enabled(bar(pos)))
+      local shared = axes(pos)
+      resize(panes[pos][1], shared, i)
+    end
+    local adjusted = {}
+    for _, pos in ipairs(positions) do
+      local _, individual = axes(pos)
+      local wins = panes[pos]
+      local initial = dimensions(individual, wins)
+      resize(wins[1], individual, 2)
+      adjusted[pos] = { initial[1] + 2, initial[2] - 2 }
+      check(individual, wins, adjusted[pos])
+    end
+    for i, pos in ipairs(positions) do
+      local shared, individual, base = axes(pos)
+      check(shared, panes[pos], { base + i, base + i })
+      check(individual, panes[pos], adjusted[pos])
+    end
+    bar("right"):equalize()
+    layout.update()
+    for i, pos in ipairs(positions) do
+      local shared, individual, base = axes(pos)
+      local expected = pos == "right" and base or base + i
+      check(shared, panes[pos], { expected, expected })
+      -- Left and right have the same span before and after the right edge narrows.
+      if pos == "left" then
+        check(individual, panes[pos], adjusted[pos])
+      elseif pos == "right" then
+        local budget = adjusted[pos][1] + adjusted[pos][2]
+        check(individual, panes[pos], { math.ceil(budget / 2), math.floor(budget / 2) })
+      end
+    end
+  end)
+
+  case("keeps horizontal tab allocations separate and rejects off-tab references", function()
+    local first_tab = api.nvim_get_current_tabpage()
+    local a, b = pane(project), pane(symbols)
+    setup_edges({ bottom = { active = true, views = { project, symbols } } })
+    local initial = dimensions("width", { a, b })
+    resize(a, "width", 4)
+    resize(b, "height", 2)
+    local retained = window(a)
+
+    vim.cmd("tabnew")
+    local second_tab = api.nvim_get_current_tabpage()
+    local c, d = pane(project), pane(symbols)
+    layout.update()
+    check_stale(retained, { a, b, c, d })
+    check("width", { c, d }, initial)
+    check("height", { c, d }, { 6, 6 })
+    resize(c, "width", -3)
+    resize(d, "height", 4)
+
+    api.nvim_set_current_tabpage(first_tab)
+    layout.update()
+    check("width", { a, b }, { initial[1] + 4, initial[2] - 4 })
+    check("height", { a, b }, { 8, 8 })
+    bar("bottom"):equalize()
+    layout.update()
+    check("width", { a, b }, initial)
+    check("height", { a, b }, { 6, 6 })
+    api.nvim_set_current_tabpage(second_tab)
+    layout.update()
+    check("width", { c, d }, { initial[1] - 3, initial[2] + 3 })
+    check("height", { c, d }, { 10, 10 })
+    assert.is_not_nil(interactive.states[second_tab].bottom)
+    vim.cmd("tabclose!")
+    layout.update()
+    assert.is_false(api.nvim_tabpage_is_valid(second_tab))
+    assert.is_nil(interactive.states[second_tab])
+    assert.are.equal(first_tab, api.nvim_get_current_tabpage())
+    check("width", { a, b }, initial)
+    check("height", { a, b }, { 6, 6 })
+  end)
+
+  case("retains shared sizes but resets allocations when a pane moves between active horizontal edges", function()
+    local a, b, c, d = pane(project), pane(symbols), pane(right_ft), pane("edgy_bottom_b")
+    setup_edges({
+      top = { active = true, views = { project, symbols } },
+      bottom = { active = true, views = { right_ft, "edgy_bottom_b" } },
+    })
+    resize(a, "height", 3)
+    resize(c, "height", 5)
+    resize(a, "width", 9)
+    resize(c, "width", -7)
+    local retained = window(a)
+    vim.bo[api.nvim_win_get_buf(a)].filetype = right_ft
+    layout.update()
+    assert.is_true(rawequal(bar("bottom"), window(a).view.edgebar))
+    assert.is_false(rawequal(retained, window(a)))
+    check_not_managed(a, "top")
+    check_stale(retained, { a, b, c, d })
+    check("height", { b }, { 9 })
+    check("width", { b }, { vim.o.columns })
+    local bottom = vim.tbl_map(function(w)
+      return w.win
+    end, bar("bottom").wins)
+    assert.are.equal(3, #bottom)
+    check("height", bottom, { 11, 11, 11 })
+    check("width", bottom, { 46, 46, 46 })
+    resize(bottom[2], "width", 2)
+    check("width", bottom, { 46, 48, 44 })
+    check("width", { b }, { vim.o.columns })
+  end)
+
+  case("warns once for multiple animated opt-ins without requiring left and uses stock horizontal resize", function()
+    local top = { pane(project), pane(symbols) }
+    local bottom = { pane(settings), pane(right_ft) }
+    local warnings = {}
+    vim.notify = function(msg, level)
+      if level == vim.log.levels.WARN and tostring(msg):lower():find("interactive", 1, true) then
+        warnings[#warnings + 1] = msg
+      end
+    end
+    setup_edges({
+      top = { active = true, views = { project, symbols } },
+      bottom = { active = true, views = { settings, right_ft } },
+    }, { animate = { enabled = true, fps = 60, cps = 6000 } })
+    local function settle()
+      assert.is_true(vim.wait(1000, function()
+        return not animate.is_active()
+      end))
+    end
+    settle()
+    for _, pair in ipairs({ { "top", top }, { "bottom", bottom } }) do
+      local pos, wins = unpack(pair)
+      assert.is_false(interactive.enabled(bar(pos)))
+      resize(wins[1], "height", 3)
+      settle()
+      resize(wins[2], "height", -1)
+      settle()
+      check("height", wins, { 9, 9 })
+    end
+    assert.is_true(vim.wait(1000, function()
+      return #warnings > 0
+    end))
+    assert.are.equal(1, #warnings)
+  end)
+
+  case("reconciles horizontal split allocations when the terminal shrinks and regrows", function()
+    local a, b, stock = pane(project), pane(symbols), pane(right_ft)
+    setup_edges({
+      top = { active = true, views = { project, symbols } },
+      left = { views = { right_ft } },
+    })
+    local wins = { a, b }
+    resize(stock, "width", 2)
+    check("width", { stock }, { 22 })
+    resize(a, "height", 3)
+    check("height", wins, { 9, 9 })
+    resize(a, "width", 200)
+    -- Reserve the 22-column stock bar and its separator, plus the top panes' separator.
+    check("width", wins, { 115, 1 })
+
+    terminal_resize(80)
+    check("width", wins, { 55, 1 })
+    check_split_positions("top", wins)
+    check("height", wins, { 9, 9 })
+    check("width", { stock }, { 22 })
+    terminal_resize(140)
+    check("width", wins, { 85, 31 })
+    check("width", { stock }, { 22 })
+    resize(b, "width", 2)
+    check("width", wins, { 83, 33 })
+    check_split_positions("top", wins)
+    check("height", wins, { 9, 9 })
+    check("width", { stock }, { 22 })
+  end)
+
   -- Keep the headless grid resize last: Neovim 0.12 can otherwise carry stale
   -- grid state into the next test even after the windows are closed.
   case("reconciles left width against a stock right sidebar when the terminal shrinks", function()
@@ -489,23 +868,6 @@ describe("left interactive resize", function()
     check("width", { r }, { 30 })
     resize(a, "width", 75)
     check("width", { a, b }, { 95, 95 })
-    local function terminal_resize(columns)
-      local eventignore = vim.o.eventignore
-      vim.o.eventignore = "all"
-      vim.o.columns = columns
-      local fixed = {}
-      for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-        fixed[win] = vim.wo[win].winfixwidth
-        vim.wo[win].winfixwidth = false
-      end
-      -- Changing columns does not reflow an existing headless grid by itself.
-      vim.cmd("wincmd =")
-      for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-        vim.wo[win].winfixwidth = fixed[win]
-      end
-      vim.o.eventignore = eventignore
-      layout.update()
-    end
     terminal_resize(75)
     local accepted = api.nvim_win_get_width(a)
     assert.is_true(accepted >= 20 and accepted < 95)

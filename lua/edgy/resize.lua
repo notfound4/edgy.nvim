@@ -35,8 +35,13 @@ local function get_size(win, dim)
 end
 
 local function visible_minimum(win, dim)
-  -- Neovim needs an additional line when a winbar is present.
-  return dim == "height" and vim.wo[win.win].winbar ~= "" and 2 or 1
+  if dim == "width" then
+    -- winminwidth applies to the window itself. The split separator is
+    -- outside nvim_win_get_width(), and a winbar can truncate horizontally.
+    return math.max(vim.o.winminwidth, 1)
+  end
+  -- Keep one line of content even with winminheight=0.
+  return math.max(vim.o.winminheight, 1) + (vim.wo[win.win].winbar ~= "" and 1 or 0)
 end
 
 local function prune()
@@ -71,9 +76,7 @@ end
 
 ---@param edgebar Edgy.Edgebar
 function M.enabled(edgebar)
-  -- Activation is intentionally limited to the left edgebar for the initial rollout.
-  -- The policy itself only uses shared/individual dimensions below.
-  return edgebar ~= nil and edgebar.pos == "left" and edgebar.interactive_resize == true and not Config.animate.enabled
+  return edgebar ~= nil and edgebar.interactive_resize == true and not Config.animate.enabled
 end
 
 function M.setup()
@@ -83,16 +86,29 @@ function M.setup()
   vim.api.nvim_create_autocmd("TabEnter", {
     group = group,
     callback = function()
-      if M.enabled(Config.layout.left) then
-        vim.schedule(require("edgy.layout").update)
+      prune()
+      for _, edgebar in pairs(Config.layout) do
+        if M.enabled(edgebar) then
+          vim.schedule(require("edgy.layout").update)
+          break
+        end
       end
     end,
   })
 
-  local left = Config.layout.left
-  if left and left.interactive_resize and Config.animate.enabled and not animation_warning then
-    animation_warning = true
-    Util.warn("options.left.interactive_resize requires animate.enabled = false; using stock resizing")
+  if Config.animate.enabled and not animation_warning then
+    local opted_in = {}
+    for pos, edgebar in pairs(Config.layout) do
+      if edgebar.interactive_resize then
+        opted_in[#opted_in + 1] = "options." .. pos .. ".interactive_resize"
+      end
+    end
+    if #opted_in > 0 then
+      table.sort(opted_in)
+      animation_warning = true
+      local verb = #opted_in == 1 and " requires " or " require "
+      Util.warn(table.concat(opted_in, ", ") .. verb .. "animate.enabled = false; using stock resizing")
+    end
   end
 end
 
@@ -123,9 +139,14 @@ end
 ---@param edgebar Edgy.Edgebar
 local function membership_signature(edgebar)
   local signature = {}
+  local view_indices = {}
+  for idx, view in ipairs(edgebar.views) do
+    view_indices[view] = idx
+  end
   for _, win in ipairs(edgebar.wins) do
     signature[#signature + 1] = table.concat({
       win.win,
+      view_indices[win.view],
       win.visible and "visible" or "hidden",
       win:is_pinned() and "pinned" or "normal",
     }, ":")
@@ -145,6 +166,7 @@ local function shared_minimum(edgebar, shared)
     if win.visible and win.view.size[shared] then
       minimum = math.max(minimum, size(win.view.size[shared], available))
     end
+    minimum = math.max(minimum, visible_minimum(win, shared))
   end
   return minimum
 end
@@ -348,6 +370,7 @@ function M.calculate(edgebar)
   local shared, individual = dimensions(edgebar)
   local state = get_state(edgebar)
   local total = 0
+  -- Include only the pane sizes; Neovim has already reserved the separators.
   for _, win in ipairs(edgebar.wins) do
     total = total + get_size(win, individual)
   end
@@ -381,13 +404,38 @@ function M.calculate(edgebar)
 end
 
 ---@param edgebar Edgy.Edgebar
+function M.apply(edgebar)
+  local shared, individual = dimensions(edgebar)
+  local first = edgebar.wins[1]
+  if get_size(first, shared) ~= first[shared] then
+    vim.api["nvim_win_set_" .. shared](first.win, first[shared])
+  end
+
+  -- Fix each boundary in order without changing the enclosing frame. In
+  -- particular, nvim_win_set_width() can borrow from a pane on the wrong side
+  -- or resize the enclosing column when asked to grow a pane.
+  local move = individual == "width" and vim.fn.win_move_separator or vim.fn.win_move_statusline
+  for idx = 1, #edgebar.wins - 1 do
+    local win = edgebar.wins[idx]
+    local delta = win[individual] - get_size(win, individual)
+    if delta ~= 0 then
+      move(win.win, delta)
+    end
+  end
+end
+
+---@param edgebar Edgy.Edgebar
 function M.reconcile(edgebar)
-  if not M.enabled(edgebar) or #edgebar.wins == 0 then
+  if not M.enabled(edgebar) then
     return
   end
   local shared, individual = dimensions(edgebar)
   local state = get_state(edgebar)
   if not state then
+    return
+  end
+  if #edgebar.wins == 0 then
+    state.individual = nil
     return
   end
 
@@ -447,6 +495,8 @@ local function transfer(active, amount, individual, state)
     return win.visible and not win:is_pinned() and win:is_valid()
   end
 
+  -- Edgebar layout splits rightbelow in both orientations, so increasing
+  -- indices mean below for height transfers and right for width transfers.
   local neighbors = {} ---@type Edgy.Window[]
   for idx = active.idx + 1, #edgebar.wins do
     if eligible(edgebar.wins[idx]) then
