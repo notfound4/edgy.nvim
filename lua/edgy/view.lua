@@ -2,11 +2,16 @@ local Editor = require("edgy.editor")
 local Util = require("edgy.util")
 local Window = require("edgy.window")
 
+---@class Edgy.MinSize
+---@field width? integer
+---@field height? integer
+
 ---@class Edgy.View.Opts
 ---@field ft string
 ---@field filter? fun(buf:number, win:number):boolean?
 ---@field title? fun():string|string
 ---@field size? Edgy.Size
+---@field min_size? Edgy.MinSize
 -- When a view is pinned, it will always be shown
 -- in the edgebar, even if it has no windows.
 ---@field pinned? boolean
@@ -24,12 +29,18 @@ local Window = require("edgy.window")
 ---@field size Edgy.Size
 ---@field pinned_win? Edgy.Window
 ---@field edgebar Edgy.Edgebar
----@field opening boolean
 local M = {}
 M.__index = M
 
 ---@param opts Edgy.View.Opts
 function M.new(opts, edgebar)
+  if opts.min_size ~= nil then
+    vim.validate({ min_size = { opts.min_size, "table" } })
+    for dim, value in pairs(opts.min_size) do
+      assert(dim == "width" or dim == "height", "min_size only supports width and height")
+      Util.validate_min_size("min_size." .. dim, value)
+    end
+  end
   local self = setmetatable(opts, M)
   self.edgebar = edgebar
   self.wins = {}
@@ -41,7 +52,6 @@ function M.new(opts, edgebar)
     return self.title
   end
   self.size = self.size or {}
-  self.opening = false
   return self
 end
 
@@ -66,9 +76,6 @@ function M:update(wins)
     if not self.filter or self.filter(buf, win) then
       self.wins[#self.wins + 1] = index[win] or Window.new(win, self)
     end
-  end
-  if #self.wins > 0 then
-    self.opening = false
   end
 end
 
@@ -135,7 +142,6 @@ function M:hide_pinned(opts)
 end
 
 function M:open_pinned()
-  self.opening = true
   vim.schedule(function()
     Editor:goto_main()
     if type(self.open) == "function" then

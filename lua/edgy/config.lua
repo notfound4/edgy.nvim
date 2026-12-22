@@ -10,31 +10,12 @@ local defaults = {
   right = {}, ---@type (Edgy.View.Opts|string)[]
   top = {}, ---@type (Edgy.View.Opts|string)[]
 
-  ---@type table<Edgy.Pos, {size:integer, wo?:vim.wo}>
+  ---@type table<Edgy.Pos, {size?:number|fun():number, min_size?:integer, wo?:vim.wo}>
   options = {
-    left = { size = 30 },
-    bottom = { size = 10 },
-    right = { size = 30 },
-    top = { size = 10 },
-  },
-  -- edgebar animations
-  animate = {
-    enabled = true,
-    fps = 30, -- frames per second
-    cps = 120, -- cells per second
-    on_begin = function()
-      vim.g.minianimate_disable = true
-    end,
-    on_end = function()
-      vim.g.minianimate_disable = false
-    end,
-    -- Spinner for pinned views that are loading.
-    -- if you have noice.nvim installed, you can use any spinner from it, like:
-    -- spinner = require("noice.util.spinners").spinners.circleFull,
-    spinner = {
-      frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
-      interval = 80,
-    },
+    left = { size = 30, min_size = 1 },
+    bottom = { size = 10, min_size = 1 },
+    right = { size = 30, min_size = 1 },
+    top = { size = 10, min_size = 1 },
   },
   -- enable this to exit Neovim when only edgy windows are left
   exit_when_last = false,
@@ -129,16 +110,31 @@ M.layout = {}
 function M.setup(opts)
   local Edgebar = require("edgy.edgebar")
   local Layout = require("edgy.layout")
+  local Util = require("edgy.util")
+  local positions = { "bottom", "top", "right", "left" }
 
+  local explicit_size = {}
+  for _, pos in ipairs(positions) do
+    local edge = opts and opts.options and opts.options[pos]
+    explicit_size[pos] = edge ~= nil and rawget(edge, "size") ~= nil
+  end
   opts = vim.tbl_deep_extend("force", defaults, opts or {})
+  for _, pos in ipairs(positions) do
+    Util.validate_min_size("options." .. pos .. ".min_size", opts.options[pos].min_size)
+  end
   options = opts
 
-  for _, pos in ipairs({ "bottom", "top", "right", "left" }) do
+  for _, pos in ipairs(positions) do
     local views = options[pos] or {}
     if #views > 0 then
-      M.layout[pos] = Edgebar.new(pos, vim.tbl_deep_extend("force", options.options[pos], { views = views }))
+      M.layout[pos] =
+        Edgebar.new(pos, vim.tbl_extend("force", options.options[pos], { views = views }), explicit_size[pos])
+    elseif M.layout[pos] then
+      vim.api.nvim_del_augroup_by_name("edgy_edgebar_" .. pos)
+      M.layout[pos] = nil
     end
   end
+  require("edgy.resize").setup()
 
   if options.fix_win_height then
     require("edgy.hacks").setup()

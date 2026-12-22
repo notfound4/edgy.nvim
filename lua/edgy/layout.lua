@@ -1,4 +1,5 @@
 local Config = require("edgy.config")
+local Resize = require("edgy.resize")
 local State = require("edgy.state")
 local Util = require("edgy.util")
 
@@ -46,7 +47,7 @@ end
 function M.check_size(pos, wins)
   local size = nil ---@type number?
   for _, win in ipairs(wins) do
-    local s = pos == "left" or pos == "right" and vim.api.nvim_win_get_width(win) or vim.api.nvim_win_get_height(win)
+    local s = (pos == "left" or pos == "right") and vim.api.nvim_win_get_width(win) or vim.api.nvim_win_get_height(win)
     size = size == nil and s or size
     if size ~= s then
       return false
@@ -143,42 +144,29 @@ function M.layout(opts)
     M.foreach({ "bottom", "top", "left", "right" }, function(edgebar)
       edgebar:layout()
     end)
-    require("edgy.animate").stop()
   end
 
   local updated = false
 
   M.foreach({ "left", "right", "bottom", "top" }, function(edgebar)
-    if edgebar:resize() then
+    if Resize.calculate(edgebar) then
       if not updated then
         State.save()
         updated = true
       end
-      if not Config.animate.enabled then
-        for _, win in ipairs(edgebar.wins) do
-          win:apply_size()
-        end
-      end
+      Resize.apply(edgebar)
     end
   end)
-  if require("edgy.animate").is_active() then
-    return true
-  end
-
+  M.foreach({ "left", "right", "bottom", "top" }, function(edgebar)
+    Resize.reconcile(edgebar)
+  end)
   if updated then
     State.restore()
-    if Config.animate.enabled then
-      require("edgy.animate").update()
-    else
-      Util.debug("resize")
-    end
+    Util.debug("resize")
   end
 
   return true
 end
-
--- M.resize = Util.throttle(M.wrap(M._resize), 300)
-M.resize = Util.debounce(M.layout, 50)
 
 M.update = Util.with_retry(Util.noautocmd(function()
   if not M.layout({ full = true }) then

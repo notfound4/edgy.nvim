@@ -100,11 +100,6 @@ function M:__tostring()
   return "Edgy.Window(" .. (self:is_pinned() and "pinned:" or "") .. self.win .. ")"
 end
 
----@param dim "width" | "height"
-function M:dim(dim)
-  return vim.w[self.win]["edgy_" .. dim] or self.view.size[dim]
-end
-
 function M:is_valid()
   return vim.api.nvim_win_is_valid(self.win)
 end
@@ -184,14 +179,8 @@ function M:winbar()
   local parts = {}
 
   parts[#parts + 1] = "%" .. self.win .. "@v:lua.require'edgy.window'.edgy_click@"
-  local icon_hl = self:is_pinned() and not self.view.opening and "EdgyIcon" or "EdgyIconActive"
+  local icon_hl = self:is_pinned() and "EdgyIcon" or "EdgyIconActive"
   local icon = self.visible and Config.icons.open or Config.icons.closed
-  if self.view.opening then
-    local spinner = Config.animate.spinner
-    local ms = (vim.uv or vim.loop).hrtime() / 1000000
-    local frame = math.floor(ms / spinner.interval) % #spinner.frames
-    icon = spinner.frames[frame + 1]
-  end
 
   parts[#parts + 1] = "%#" .. icon_hl .. "#" .. icon .. "%*%<"
   parts[#parts + 1] = "%#EdgyTitle# " .. self.view.get_title() .. "%*"
@@ -205,38 +194,11 @@ function M:needs_resize()
 end
 
 -- Resize the given dimension by the given amount
--- When amount is nil, reset to the default size
+-- When amount is nil, reset that dimension to configured sizing
 ---@param dim "width" | "height"
----@param amount number? Defaults to 2
+---@param amount? number
 function M:resize(dim, amount)
-  local value = vim.w[self.win]["edgy_" .. dim] or self[dim]
-  value = value + (amount or 0)
-  if not amount or value == self[dim] then
-    vim.w[self.win]["edgy_" .. dim] = nil
-    return
-  end
-  vim.w[self.win]["edgy_" .. dim] = value
-  require("edgy.layout").update()
-end
-
-function M:apply_size()
-  if not self:is_valid() then
-    return
-  end
-
-  local changes = {}
-  for _, key in ipairs({ "width", "height" }) do
-    local current = vim.api["nvim_win_get_" .. key](self.win)
-    local needed = self[key]
-    if type(needed) == "function" then
-      needed = needed()
-    end
-    if current ~= needed then
-      changes[key] = { current, needed }
-      vim.api["nvim_win_set_" .. key](self.win, needed)
-    end
-  end
-  return changes
+  return require("edgy.resize").resize(self, dim, amount)
 end
 
 function M.edgy_winbar()

@@ -1,10 +1,12 @@
 local Editor = require("edgy.editor")
+local Resize = require("edgy.resize")
 local Util = require("edgy.util")
 local View = require("edgy.view")
 
 ---@class Edgy.Edgebar.Opts
 ---@field views (Edgy.View.Opts|string)[]
----@field size? number
+---@field size? number|fun():number
+---@field min_size? integer
 ---@field wo? vim.wo
 
 local wincmds = {
@@ -18,7 +20,9 @@ local wincmds = {
 ---@field pos Edgy.Pos
 ---@field views Edgy.View[]
 ---@field wins Edgy.Window[]
----@field size integer
+---@field size number|fun():number
+---@field min_size integer
+---@field explicit_size boolean
 ---@field vertical boolean
 ---@field wo? vim.wo
 ---@field dirty boolean
@@ -29,8 +33,8 @@ local M = {}
 M.__index = M
 
 ---@class Edgy.Size
----@field width? number
----@field height? number
+---@field width? number|fun():number
+---@field height? number|fun():number
 
 ---@param size number | fun(): number
 ---@param max number
@@ -43,13 +47,16 @@ end
 
 ---@param pos Edgy.Pos
 ---@param opts Edgy.Edgebar.Opts
+---@param explicit_size? boolean
 ---@return Edgy.Edgebar
-function M.new(pos, opts)
+function M.new(pos, opts, explicit_size)
   local vertical = pos == "left" or pos == "right"
   local self = setmetatable({}, M)
   self.pos = pos
   self.views = {}
   self.size = opts.size or vertical and 30 or 10
+  self.min_size = opts.min_size or 1
+  self.explicit_size = explicit_size == true
   self.vertical = vertical
   self.wins = {}
   self.visible = 0
@@ -57,7 +64,7 @@ function M.new(pos, opts)
   self.dirty = true
   self.bounds = { width = 0, height = 0 }
   for _, v in ipairs(opts.views) do
-    v = type(v) == "string" and { ft = v } or v
+    v = type(v) == "string" and { ft = v } or vim.deepcopy(v)
     ---@cast v Edgy.View.Opts
     table.insert(self.views, View.new(v, self))
   end
@@ -186,7 +193,7 @@ function M:layout()
   if self.stop then
     return
   end
-  if vim.v.exiting ~= vim.NIL then
+  if vim.v.exiting ~= vim.NIL and vim.v.exiting ~= 0 then
     return
   end
   if not (self.dirty or #self.wins > 0) then
@@ -222,92 +229,6 @@ function M:layout()
   self.dirty = false
 end
 
-function M:resize()
-  if #self.wins == 0 then
-    return
-  end
-
-  -- always override these options before resizing
-  vim.o.winminheight = 0
-  vim.o.winminwidth = 1
-
-  local long = self.vertical and "height" or "width"
-  local short = self.vertical and "width" or "height"
-
-  self.bounds = {
-    width = self.vertical and M.size(self.size, vim.o.columns) or 0,
-    height = self.vertical and 0 or M.size(self.size, vim.o.lines),
-  }
-
-  -- calculate the edgebar bounds
-  for _, win in ipairs(self.wins) do
-    if win.visible then
-      local size = M.size(win:dim(short) or 0, self.vertical and vim.o.columns or vim.o.lines)
-      self.bounds[short] = math.max(self.bounds[short], size)
-    end
-    local size = self.vertical and vim.api.nvim_win_get_height(win.win) or vim.api.nvim_win_get_width(win.win)
-    self.bounds[long] = self.bounds[long] + size
-  end
-
-  -- views with auto-sized windows
-  local auto = {} ---@type Edgy.Window[]
-
-  -- views with fixed-sized windows
-  local fixed = {} ---@type Edgy.Window[]
-
-  local hidden_size = self.vertical and (vim.o.laststatus == 1 or vim.o.laststatus == 2) and 2 or 1
-
-  -- calculate window sizes
-  local free = self.bounds[long]
-  for _, win in ipairs(self.wins) do
-    win[short] = self.bounds[short]
-    win[long] = hidden_size
-    -- fixed-sized windows
-    local dim = win:dim(long)
-    if win.visible and dim then
-      win[long] = M.size(dim, self.bounds[long])
-      fixed[#fixed + 1] = win
-    -- auto-sized windows
-    elseif win.visible then
-      auto[#auto + 1] = win
-    -- hidden windows
-    elseif self.vertical then
-      win[long] = 1
-    else
-      local title_width = vim.fn.strdisplaywidth(win.view.get_title())
-      -- if vim.api.nvim_eval_statusline then
-      --   title_width = vim.api.nvim_eval_statusline(win.view.get_title(), {
-      --     use_winbar = true,
-      --     winid = win.win,
-      --   }).width
-      -- end
-      win[long] = title_width + 3
-    end
-    free = free - win[long]
-  end
-
-  -- distribute free space to auto-sized windows,
-  -- or fixed-sized windows when there are no auto-sized windows
-  local subtract = free < 0
-  if subtract then
-    free = math.abs(free)
-  end
-  if free > 0 then
-    local _wins = #auto > 0 and auto or #fixed > 0 and fixed or self.wins
-    local extra = math.ceil(free / #_wins)
-    for _, win in ipairs(_wins) do
-      win[long] = win[long] + (subtract and -1 or 1) * math.min(extra, free)
-      free = math.max(free - extra, 0)
-    end
-  end
-
-  for _, win in ipairs(self.wins) do
-    if win:needs_resize() then
-      return true
-    end
-  end
-end
-
 function M:open()
   for _, view in ipairs(self.views) do
     if view.pinned and (#view.wins == 0 or view.wins[1]:is_pinned()) then
@@ -317,10 +238,7 @@ function M:open()
 end
 
 function M:equalize()
-  for _, win in ipairs(self.wins) do
-    vim.w[win.win].edgy_width = nil
-    vim.w[win.win].edgy_height = nil
-  end
+  Resize.reset(self)
   require("edgy.layout").update()
 end
 

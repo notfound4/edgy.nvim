@@ -1,6 +1,16 @@
 local M = {}
 
-local uv = vim.uv or vim.loop
+function M.validate_min_size(name, value)
+  vim.validate({
+    [name] = {
+      value,
+      function(v)
+        return type(v) == "number" and v > 0 and v < math.huge and v == math.floor(v)
+      end,
+      "positive integer cell count",
+    },
+  })
+end
 
 ---@param opts? {finally:fun()}
 function M.try(fn, opts)
@@ -22,10 +32,6 @@ end
 
 function M.error(msg)
   M.notify(msg, vim.log.levels.ERROR)
-end
-
-function M.warn(msg)
-  M.notify(msg, vim.log.levels.WARN)
 end
 
 function M.info(msg)
@@ -72,52 +78,6 @@ function M.noautocmd(fn)
       error(ret)
     end
     return ret
-  end
-end
-
---- @generic F: function
---- @param fn F
---- @param ms? number
---- @return F
-function M.throttle(fn, ms)
-  ms = ms or 200
-  local timer = assert(uv.new_timer())
-  local waiting = 0
-  return function()
-    if timer:is_active() then
-      waiting = waiting + 1
-      return
-    end
-    waiting = 0
-    fn() -- first call, execute immediately
-    timer:start(ms, 0, function()
-      if waiting > 1 then
-        vim.schedule(fn) -- only execute if there are calls waiting
-      end
-    end)
-  end
-end
-
---- @generic F: function
---- @param fn F
---- @param ms? number
---- @return F
-function M.debounce(fn, ms)
-  ms = ms or 50
-  local timer = assert(uv.new_timer())
-  local waiting = 0
-  return function()
-    if timer:is_active() then
-      waiting = waiting + 1
-    else
-      waiting = 0
-      fn()
-    end
-    timer:start(ms, 0, function()
-      if waiting then
-        vim.schedule(fn) -- only execute if there are calls waiting
-      end
-    end)
   end
 end
 

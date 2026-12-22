@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+run_file() {
+  nvim --clean -l tests/minit.lua --minitest "$1"
+}
+
+run_isolated() {
+  local file="$1"
+  local name
+  local found=0
+  while IFS= read -r name; do
+    found=1
+    printf '\n==> %s\n' "$name"
+    if ! EDGY_TEST_CASE="$name" nvim --clean -l tests/minit.lua --minitest "$file"; then
+      return 1
+    fi
+  done < <(sed -n 's/^[[:space:]]*\(it\|case\)("\([^"]*\)".*/\2/p' "$file")
+  if [[ $found -eq 0 ]]; then
+    printf 'No test cases found in %s\n' "$file" >&2
+    return 1
+  fi
+}
+
+files=("$@")
+if [[ $# -eq 0 ]]; then
+  mapfile -t files < <(find tests -type f -name '*_spec.lua' | sort)
+fi
+
+for file in "${files[@]}"; do
+  case "$file" in
+    */interactive_resize_spec.lua) run_isolated "$file" ;;
+    *) run_file "$file" ;;
+  esac
+done
