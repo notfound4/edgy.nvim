@@ -18,9 +18,8 @@ end
 local a, b, sidebar = pane("edgy_smoke_a"), pane("edgy_smoke_b"), pane("edgy_smoke_sidebar")
 local config = require("edgy.config")
 local opts = {
-  animate = { enabled = false },
   options = {
-    top = { size = 6, interactive_resize = true },
+    top = { size = 6 },
     left = { size = 22, min_size = 5 },
   },
   top = {
@@ -57,7 +56,7 @@ end
 local function check(columns, widths, events, visible, side_width, top_height)
   side_width = side_width or 22
   top_height = top_height or 9
-  -- Retry assertions only. The normal VimResized/debounced layout path must
+  -- Retry assertions only. The normal VimResized layout path must
   -- settle without forcing a layout update or editing the Neovim grid.
   local failure
   local ok = vim.wait(2000, function()
@@ -122,7 +121,6 @@ local stages = {
     check(140, { 58, 58 }, 2, true)
   end,
   manual = function()
-    opts.options.left.interactive_resize = true
     require("edgy").setup(opts)
     check(140, { 58, 58 }, 2, true)
     local side = assert(window("left", sidebar))

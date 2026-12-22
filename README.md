@@ -3,6 +3,8 @@
 A Neovim plugin to easily create and manage predefined window layouts,
 bringing a new edge to your workflow.
 
+This fork is based on [folke/edgy.nvim](https://github.com/folke/edgy.nvim).
+
 ![image](https://github.com/folke/edgy.nvim/assets/292349/35e2b30c-4099-4f37-8830-48584529bfd5)
 
 ## ✨ Features
@@ -12,7 +14,7 @@ bringing a new edge to your workflow.
 - 🔧 Personalize **edgebar** window options to fit your style.
 - 📌 Pinned views are always shown in the edgebar even when they have no windows.
 - ⌨️ Make navigation easier with personalized buffer-local _keymaps_ for **edgebar** windows.
-- 🎆 Pretty animations (works well with [mini.animate](https://github.com/echasnovski/mini.animate))
+- ↔️ Resize shared edgebar dimensions and individual panes on all four edges.
 - 🧩 Works with any plugin. Check [Show and Tell](https://github.com/folke/edgy.nvim/discussions/categories/show-and-tell)
   for snippets to integrate even better
   with plugins like [neo-tree.nvim](https://github.com/nvim-neo-tree/neo-tree.nvim),
@@ -21,10 +23,8 @@ bringing a new edge to your workflow.
 ## ⚠️ Limitations
 
 - fully **collapsing** windows only works with the global statusline.
-- **edgebar** windows can not be **resized** like normal windows.
-  It's tricky to detect if a window was resized by the user or by a plugin.
-  Check the config section about `keys`. Regular window keymaps have been added
-  for resizing windows.
+- Use Edgy's [resize mappings](#resizing) or API to keep a manual size.
+  Native resize commands and mouse drags do not save manual allocations.
 - requires **Neovim >= 0.9.2** or **Neovim >= 0.10.0 (after June 5, 2023)**
   for proper folding. If you're on an older nightly, you can set `fix_win_height`
   to `true` to make it work.
@@ -40,7 +40,8 @@ Install the plugin with your preferred package manager:
 
 ```lua
 {
-  "folke/edgy.nvim",
+  "notfound4/edgy.nvim",
+  branch = "feature/edgy-integration",
   event = "VeryLazy",
   opts = {}
 }
@@ -69,31 +70,12 @@ vim.opt.splitkeep = "screen"
   right = {}, ---@type (Edgy.View.Opts|string)[]
   top = {}, ---@type (Edgy.View.Opts|string)[]
 
-  ---@type table<Edgy.Pos, {size?:number | fun():number, min_size?:integer, wo?:vim.wo, interactive_resize?:boolean}>
+  ---@type table<Edgy.Pos, {size?:number | fun():number, min_size?:integer, wo?:vim.wo}>
   options = {
-    left = { size = 30, min_size = 1, interactive_resize = false },
-    bottom = { size = 10, min_size = 1, interactive_resize = false },
-    right = { size = 30, min_size = 1, interactive_resize = false },
-    top = { size = 10, min_size = 1, interactive_resize = false },
-  },
-  -- edgebar animations
-  animate = {
-    enabled = true,
-    fps = 100, -- frames per second
-    cps = 120, -- cells per second
-    on_begin = function()
-      vim.g.minianimate_disable = true
-    end,
-    on_end = function()
-      vim.g.minianimate_disable = false
-    end,
-    -- Spinner for pinned views that are loading.
-    -- if you have noice.nvim installed, you can use any spinner from it, like:
-    -- spinner = require("noice.util.spinners").spinners.circleFull,
-    spinner = {
-      frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
-      interval = 80,
-    },
+    left = { size = 30, min_size = 1 },
+    bottom = { size = 10, min_size = 1 },
+    right = { size = 30, min_size = 1 },
+    top = { size = 10, min_size = 1 },
   },
   -- enable this to exit Neovim when only edgy windows are left
   exit_when_last = false,
@@ -184,31 +166,19 @@ vim.opt.splitkeep = "screen"
 | **ft**        | `string`                       | File type of the view                                                                                       |
 | **filter**    | `fun(buf:buffer, win:window)?` | Optional function to filter buffers and windows                                                             |
 | **title**     | `string?` or `fun():string`    | Optional title of the view. Defaults to the capitalized filetype                                            |
-| **size**      | `{ width?, height? }`         | Preferred dimensions with interactive resizing; stock sizing uses the shared dimension as a minimum.        |
-| **min_size**  | `{ width?: integer, height?: integer }` | Optional per-view minimum dimensions for [interactive resizing](#interactive-resizing).          |
+| **size**      | `{ width?, height? }`         | Preferred view dimensions; see [resizing](#resizing).                                                      |
+| **min_size**  | `{ width?: integer, height?: integer }` | Optional minimum view dimensions in cells.                                                        |
 | **pinned**    | `boolean?`                     | If true, the view will always be shown in the edgebar even when it has no windows                           |
 | **collapsed** | `boolean?`                     | If true, the view will be initially closed/collapsed in the edgebar                                         |
 | **open**      | `fun()` or `string`            | Function or command to open a pinned view                                                                   |
 | **wo**        | `vim.wo?`                      | View-specific window options                                                                                |
 
-### Interactive resizing
+### Resizing
 
-Interactive resizing is off by default. Opt in independently for any position with animations disabled. Positions you leave off keep stock resizing:
-
-```lua
-require("edgy").setup({
-  animate = { enabled = false },
-  options = {
-    left = { interactive_resize = true },
-    right = { interactive_resize = true },
-    top = { interactive_resize = true },
-    bottom = { interactive_resize = true },
-  },
-  -- Your existing views and other options...
-})
-```
-
-Consumers continue to use the same API for both dimensions:
+Edgy uses the same allocator on all four edges. With the default mappings,
+use `<C-w>>` and `<C-w><` to change width, `<C-w>+` and `<C-w>-` to change
+height, and `<C-w>=` to reset both dimensions for the current edgebar.
+Plugins can resize a managed window directly:
 
 ```lua
 local win = require("edgy").get_win()
@@ -218,11 +188,11 @@ win:resize("width", nil) -- reset only width
 win.view.edgebar:equalize() -- reset both dimensions
 ```
 
-The **shared** dimension sizes the whole bar: width for left/right, height for top/bottom. The **individual** dimension sizes each pane: height for left/right, width for top/bottom. Consumers that detect the capability can still use `require("edgy.resize").enabled(edgebar)`.
+The **shared** dimension sizes the whole bar: width for left/right, height for top/bottom. The **individual** dimension sizes each pane: height for left/right, width for top/bottom. For integrations, `require("edgy.resize").enabled(edgebar)` returns true for a currently managed edgebar.
 
 #### Preferred sizes and minimum sizes
 
-On interactive edgebars, `options.<pos>.size` is the preferred shared size and `view.size` gives preferred view dimensions. Integer, fractional and function-based preferences use the existing size resolution. Shared fractions are based on terminal columns or lines. For the shared preference, only expanded visible views contribute:
+`options.<pos>.size` is the preferred shared size and `view.size` gives preferred view dimensions. Sizes can be cell counts, fractions, or functions returning either. Shared fractions are based on terminal columns or lines. Individual fractions use the space available to panes, excluding separators. For the shared preference, only expanded visible views contribute:
 
 | Explicit edgebar `size` | Expanded visible view preferences | Shared preference |
 | --- | --- | --- |
@@ -235,24 +205,21 @@ Omitting `size` is different from explicitly supplying the default value. This s
 
 ```lua
 require("edgy").setup({
-  animate = { enabled = false },
   options = {
-    left = { interactive_resize = true, min_size = 1 }, -- `size` intentionally omitted
+    left = { min_size = 5 }, -- `size` intentionally omitted
   },
   left = {
-    { ft = "example_tree", size = { width = 0.2, height = 0.5 }, min_size = { width = 5, height = 10 } },
+    { ft = "example_tree", size = { width = 0.2, height = 0.5 }, min_size = { height = 10 } },
   },
 })
 ```
 
-`options.<pos>.min_size` is a scalar shared minimum and defaults to one cell. `view.min_size` supplies optional per-axis minima. Both take positive integer cell counts, not fractions or functions. As with the allocation targets, height **includes the winbar** if present, but not statuslines or split separators. Width excludes the vertical split separator. Stock sizing, including the animation-enabled fallback, keeps its old `size` semantics and ignores valid `min_size` settings.
+`options.<pos>.min_size` is a scalar shared minimum and defaults to one cell. `view.min_size` supplies optional per-axis minima. Both take positive integer cell counts, not fractions or functions. As with the allocation targets, height **includes the winbar** if present, but not statuslines or split separators. Width excludes the vertical split separator.
 
 - **Shared:** The minimum is the largest of the edgebar minimum, expanded visible views' `min_size` on the shared axis, and natural geometry. Automatic sizing raises a smaller preference to this minimum when feasible.
 - **Individual:** Each expanded pane requests at least the larger of its `min_size` on the individual axis and its natural minimum. A smaller preference cannot override a feasible minimum.
 - **Natural geometry:** An expanded pane normally needs at least one column and one row of content, plus one row if it has a winbar. A winbar can truncate horizontally.
 - **Collapse and reopening:** Hidden panes and pinned placeholders keep their physical footprints when space permits but do not contribute expanded preferences or minima. Reopening a pane reapplies its expanded settings. Edgy does not collapse panes to make the bounds fit.
-
-**Migrating an interactive configuration:** If you used `options.left.size = 30` as a hard floor, add `options.left.min_size = 30`; keep `size = 30` if you also want that explicit preference. If a view used `size.width = 25` to impose a floor, set `min_size.width = 25` on that view. No migration is needed for stock positions.
 
 #### When minima do not fit
 
@@ -278,11 +245,8 @@ In an over-constrained individual layout, an explicit resize can redistribute sp
 
 Without a manual shared size, initial layout, resets, equalization and layout refreshes use the current shared preference. A new or expanded pane's higher preference does not replace a manual size. Its higher minimum can temporarily raise the accepted size; when that minimum no longer applies, the saved manual size still governs.
 
-Direct writes to `vim.w.edgy_width` or `vim.w.edgy_height` are not consumer inputs to this policy; use `Window:resize()` instead.
-
 #### Current limitations
 
-- **Animation:** if `animate.enabled = true`, Edgy warns once for interactive opt-ins and retains stock sizing and animation.
 - **Bounds:** Configurable maxima and dynamic minima are not supported. Neovim has the final say when the grid or competing splits cannot honor all bounds.
 - **Terminal shrink:** Explicit growth preserves the opposite bar's accepted size where feasible, but shrinking the terminal can clamp opposing bars asymmetrically. Regrowing the terminal does not restore rejected manual sizes.
 
@@ -316,7 +280,8 @@ in your layout.
 
 ```lua
 {
-  "folke/edgy.nvim",
+  "notfound4/edgy.nvim",
+  branch = "feature/edgy-integration",
   event = "VeryLazy",
   init = function()
     vim.opt.laststatus = 3
@@ -324,7 +289,7 @@ in your layout.
   end,
   opts = {
     bottom = {
-      -- toggleterm / lazyterm at the bottom with a height of 40% of the screen
+      -- toggleterm / lazyterm at the bottom, preferring 40% of the screen height
       {
         ft = "toggleterm",
         size = { height = 0.4 },

@@ -1,9 +1,7 @@
 local Config = require("edgy.config")
-local Util = require("edgy.util")
 
 local M = {}
 
-local animation_warning = false
 local opposite = { left = "right", right = "left", top = "bottom", bottom = "top" }
 
 ---@class Edgy.Resize.Individual
@@ -82,42 +80,25 @@ local function get_state(edgebar, create)
   return state
 end
 
----@param edgebar Edgy.Edgebar
+-- Capability check for consumers; layout always uses the allocator.
+---@param edgebar? Edgy.Edgebar
 function M.enabled(edgebar)
-  return edgebar ~= nil and edgebar.interactive_resize == true and not Config.animate.enabled
+  return edgebar ~= nil and Config.layout[edgebar.pos] == edgebar
 end
 
 function M.setup()
   M.states = {}
 
-  local group = vim.api.nvim_create_augroup("edgy_interactive_resize", { clear = true })
+  local group = vim.api.nvim_create_augroup("edgy_resize", { clear = true })
   vim.api.nvim_create_autocmd("TabEnter", {
     group = group,
     callback = function()
       prune()
-      for _, edgebar in pairs(Config.layout) do
-        if M.enabled(edgebar) then
-          vim.schedule(require("edgy.layout").update)
-          break
-        end
+      if next(Config.layout) then
+        vim.schedule(require("edgy.layout").update)
       end
     end,
   })
-
-  if Config.animate.enabled and not animation_warning then
-    local opted_in = {}
-    for pos, edgebar in pairs(Config.layout) do
-      if edgebar.interactive_resize then
-        opted_in[#opted_in + 1] = "options." .. pos .. ".interactive_resize"
-      end
-    end
-    if #opted_in > 0 then
-      table.sort(opted_in)
-      animation_warning = true
-      local verb = #opted_in == 1 and " requires " or " require "
-      Util.warn(table.concat(opted_in, ", ") .. verb .. "animate.enabled = false; using stock resizing")
-    end
-  end
 end
 
 ---@param edgebar Edgy.Edgebar
@@ -134,13 +115,6 @@ function M.reset(edgebar, dim)
     if dim == nil or dim == individual then
       state.individual = nil
       state.blocked_individual = nil
-    end
-  end
-
-  local dims = dim and { dim } or { shared, individual }
-  for _, win in ipairs(edgebar.wins) do
-    for _, name in ipairs(dims) do
-      vim.w[win.win]["edgy_" .. name] = nil
     end
   end
 end
@@ -569,9 +543,6 @@ end
 
 ---@param edgebar Edgy.Edgebar
 function M.reconcile(edgebar)
-  if not M.enabled(edgebar) then
-    return
-  end
   local shared, individual = dimensions(edgebar)
   local state = get_state(edgebar)
   if not state then
@@ -731,10 +702,6 @@ function M.resize(window, dim, amount)
     if not win:is_valid() or vim.api.nvim_win_get_tabpage(win.win) ~= tab then
       return
     end
-  end
-
-  for _, win in ipairs(edgebar.wins) do
-    vim.w[win.win]["edgy_" .. dim] = nil
   end
 
   if amount == nil then

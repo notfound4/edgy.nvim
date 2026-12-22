@@ -1,5 +1,4 @@
 local api = vim.api
-local animate = require("edgy.animate")
 local config = require("edgy.config")
 local interactive = require("edgy.resize")
 local layout = require("edgy.layout")
@@ -10,7 +9,6 @@ local symbols = "edgy_test_symbols"
 local right_ft = "edgy_test_right"
 local opposite_sibling_ft = "edgy_test_opposite_sibling"
 local positions = { "left", "right", "top", "bottom" }
-local notify
 
 local function pane(ft, vertical)
   local main = api.nvim_get_current_win()
@@ -39,8 +37,7 @@ end
 
 local function setup(left, opts)
   require("edgy").setup(vim.tbl_deep_extend("force", {
-    animate = { enabled = false },
-    options = { left = { size = 20, interactive_resize = true }, right = { size = 24 } },
+    options = { left = { size = 20 }, right = { size = 24 } },
     left = left,
     right = { right_ft },
     wo = { winbar = false },
@@ -159,11 +156,11 @@ local function axes(pos)
 end
 
 local function setup_edges(edges, extra)
-  local opts = { options = {}, animate = { enabled = false }, wo = { winbar = false } }
+  local opts = { options = {}, wo = { winbar = false } }
   for pos, edge in pairs(edges) do
     local _, _, size = axes(pos)
     opts[pos] = edge.views
-    opts.options[pos] = { size = size, interactive_resize = edge.active }
+    opts.options[pos] = { size = size }
   end
   require("edgy").setup(vim.tbl_deep_extend("force", opts, extra or {}))
 end
@@ -186,7 +183,6 @@ local function exercise_edge(pos)
   local wins = { a, b, c }
   setup_edges({
     [pos] = {
-      active = true,
       views = {
         { ft = project, size = { [individual] = span * 2 }, min_size = { [shared] = base + 2 } },
         { ft = settings, size = { [individual] = span * 2 } },
@@ -195,6 +191,7 @@ local function exercise_edge(pos)
     },
   })
   for _, other in ipairs(positions) do
+    assert.are.equal(other == pos, bar(other) ~= nil)
     assert.are.equal(other == pos, interactive.enabled(bar(other)))
   end
   local budget = span - 2
@@ -243,7 +240,7 @@ local function exercise_pair(pos)
   local shared, individual, base, span = axes(pos)
   local a, b = pane(project), pane(symbols)
   local wins = { a, b }
-  setup_edges({ [pos] = { views = { project, symbols }, active = true } }, { wo = { winbar = true } })
+  setup_edges({ [pos] = { views = { project, symbols } } }, { wo = { winbar = true } })
   local budget = span - 1
   local minimum = individual == "height" and 2 or 1
   assert.is_not.equal("", vim.wo[a].winbar)
@@ -302,8 +299,8 @@ local function exercise_opposing(pos, opposite)
   local c, d = pane(right_ft), pane(opposite_sibling_ft)
   local wins = { a, b, c, d }
   setup_edges({
-    [pos] = { active = true, views = { project, symbols } },
-    [opposite] = { active = true, views = { right_ft, opposite_sibling_ft } },
+    [pos] = { views = { project, symbols } },
+    [opposite] = { views = { right_ft, opposite_sibling_ft } },
   })
 
   local function check_shared(first, second)
@@ -353,7 +350,6 @@ local function exercise_min_size(pos)
   local wins = { a, b, c }
   setup_edges({
     [pos] = {
-      active = true,
       views = {
         { ft = project, min_size = { [shared] = base + 3 } },
         { ft = settings, size = { [shared] = base + 2, [individual] = 3 }, min_size = { [individual] = 8 } },
@@ -397,7 +393,6 @@ end
 
 describe("interactive resize", function()
   before_each(function()
-    notify = vim.notify
     vim.o.columns = 140
     vim.o.lines = 39
     vim.o.laststatus = 0
@@ -411,8 +406,6 @@ describe("interactive resize", function()
   end)
 
   after_each(function()
-    vim.notify = notify
-    animate.stop()
     vim.cmd("silent! tabonly!")
     vim.cmd("silent! only!")
     vim.cmd("enew!")
@@ -425,8 +418,8 @@ describe("interactive resize", function()
     local a, b, c = pane(project), pane(symbols), pane(right_ft)
     local wins = { a, b, c }
     setup_edges({
-      left = { active = true, views = { project, symbols } },
-      right = { active = true, views = { { ft = right_ft, min_size = { width = 50 } } } },
+      left = { views = { project, symbols } },
+      right = { views = { { ft = right_ft, min_size = { width = 50 } } } },
     }, { options = { left = { size = 100 } } })
     local state = interactive.states[api.nvim_get_current_tabpage()].left
     layout.update()
@@ -562,8 +555,7 @@ describe("interactive resize", function()
     local explorer, outline = pane(project), pane(symbols)
     local wins = { explorer, outline }
     require("edgy").setup({
-      animate = { enabled = false },
-      options = { left = { size = explicit and 30 or nil, interactive_resize = true } },
+      options = { left = { size = explicit and 30 or nil } },
       left = {
         {
           ft = project,
@@ -631,8 +623,7 @@ describe("interactive resize", function()
     local wins = { a, b }
     local view_size, edge_size = 18, 19
     local opts = {
-      animate = { enabled = false },
-      options = { left = { interactive_resize = true, min_size = 8 } },
+      options = { left = { min_size = 8 } },
       left = {
         {
           ft = project,
@@ -723,7 +714,7 @@ describe("interactive resize", function()
     local a, b = pane(project), pane(symbols)
     local wins = { a, b }
     setup_edges({
-      [pos] = { active = true, views = { project, symbols } },
+      [pos] = { views = { project, symbols } },
     }, { wo = { winbar = true }, options = { [pos] = { min_size = 1 } } })
     check(shared, wins, { base, base })
     local minimum = shared == "height" and 2 or 1
@@ -752,36 +743,36 @@ describe("interactive resize", function()
     shared_floor("bottom")
   end)
 
-  case("preserves opposite accepted stock geometry during oversized shared growth on all edges", function()
+  case("preserves opposite single-pane geometry during oversized shared growth on all edges", function()
     local opposite = { left = "right", right = "left", top = "bottom", bottom = "top" }
     for _, pos in ipairs(positions) do
       vim.cmd("tabnew")
       local shared, _, base = axes(pos)
-      local a, b, stock = pane(project, true), pane(symbols, true), pane(right_ft, true)
+      local a, b, competitor = pane(project, true), pane(symbols, true), pane(right_ft, true)
       local wins = { a, b }
       setup_edges({
-        [pos] = { active = true, views = { project, symbols } },
+        [pos] = { views = { project, symbols } },
         [opposite[pos]] = { views = { right_ft } },
       })
-      resize(stock, shared, 3)
-      local stock_size = base + 3
-      check(shared, { stock }, { stock_size })
+      resize(competitor, shared, 3)
+      local competing_size = base + 3
+      check(shared, { competitor }, { competing_size })
       check(shared, wins, { base, base })
 
       resize(a, shared, 1000)
       local upper = api["nvim_win_get_" .. shared](a)
       local grid = shared == "width" and vim.o.columns or vim.o.lines
-      assert.is_true(upper > base and upper + stock_size < grid, pos)
+      assert.is_true(upper > base and upper + competing_size < grid, pos)
       check(shared, wins, { upper, upper })
-      check(shared, { stock }, { stock_size })
+      check(shared, { competitor }, { competing_size })
 
       resize(b, shared, 1000)
       check(shared, wins, { upper, upper })
-      check(shared, { stock }, { stock_size })
+      check(shared, { competitor }, { competing_size })
 
       resize(b, shared, -2)
       check(shared, wins, { upper - 2, upper - 2 })
-      check(shared, { stock }, { stock_size })
+      check(shared, { competitor }, { competing_size })
 
       vim.cmd("tabclose!")
       layout.update()
@@ -967,7 +958,7 @@ describe("interactive resize", function()
     check("width", { b }, { 30 })
   end)
 
-  case("ignores a retained left reference after its window moves to the stock right edgebar", function()
+  case("ignores a retained left reference after its window moves to the right edgebar", function()
     local a, b = pane(project), pane(symbols)
     setup({ project, symbols })
     resize(a, "width", 8)
@@ -1059,43 +1050,6 @@ describe("interactive resize", function()
     vim.cmd = original_cmd
   end)
 
-  case("leaves non-opt-in left and stock right width overrides per window", function()
-    local a, b, c, d = pane(project), pane(symbols), pane(right_ft), pane(right_ft)
-    setup({ project, symbols }, { options = { left = { interactive_resize = false } } })
-    for _, pair in ipairs({ { a, b, 20 }, { c, d, 24 } }) do
-      local first, sibling, minimum = unpack(pair)
-      resize(first, "width", 8)
-      resize(sibling, "width", -2)
-      check("width", { first, sibling }, { minimum + 8, minimum + 8 })
-    end
-  end)
-
-  case("warns once when animation disables the opt-in and keeps the stock resize path", function()
-    local a, b = pane(project), pane(symbols)
-    local warnings = {}
-    vim.notify = function(msg, level)
-      if level == vim.log.levels.WARN and tostring(msg):lower():find("interactive", 1, true) then
-        warnings[#warnings + 1] = msg
-      end
-    end
-    setup({ project, symbols }, { animate = { enabled = true, fps = 60, cps = 6000 } })
-    local function settle()
-      assert.is_true(vim.wait(1000, function()
-        return not animate.is_active()
-      end))
-    end
-    settle()
-    resize(a, "width", 8)
-    settle()
-    resize(b, "width", -2)
-    settle()
-    check("width", { a, b }, { 28, 28 })
-    assert.is_true(vim.wait(1000, function()
-      return #warnings > 0
-    end))
-    assert.are.equal(1, #warnings)
-  end)
-
   case("right clamps oversized splits and resizes either dimension independently", function()
     exercise_edge("right")
   end)
@@ -1124,7 +1078,6 @@ describe("interactive resize", function()
     local a, hidden, c = pane(project), pane(settings), pane(symbols)
     setup_edges({
       top = {
-        active = true,
         views = {
           project,
           { ft = settings, title = "Config", collapsed = true },
@@ -1146,34 +1099,62 @@ describe("interactive resize", function()
     check_split_positions("top", wins)
   end)
 
-  case("mixes default and explicitly disabled stock edges with an opted-in top", function()
+  case("shares resize deltas across siblings on multiple configured positions", function()
     local top = { pane("edgy_top_a", true), pane("edgy_top_b", true) }
     local right = { pane("edgy_right_a", true), pane("edgy_right_b", true) }
     local bottom = { pane("edgy_bottom_a", true), pane("edgy_bottom_b", true) }
     setup_edges({
-      top = { active = true, views = { "edgy_top_a", "edgy_top_b" } },
+      top = { views = { "edgy_top_a", "edgy_top_b" } },
       right = { views = { "edgy_right_a", "edgy_right_b" } },
-      bottom = { active = false, views = { "edgy_bottom_a", "edgy_bottom_b" } },
+      bottom = { views = { "edgy_bottom_a", "edgy_bottom_b" } },
     })
     for _, pos in ipairs(positions) do
-      assert.are.equal(pos == "top", interactive.enabled(bar(pos)))
+      assert.are.equal(pos ~= "left", interactive.enabled(bar(pos)))
     end
     for _, pair in ipairs({ { "top", top }, { "right", right }, { "bottom", bottom } }) do
       local pos, wins = unpack(pair)
       local shared, _, base = axes(pos)
       resize(wins[1], shared, 3)
       resize(wins[2], shared, -1)
-      local expected = base + (pos == "top" and 2 or 3)
+      local expected = base + 2
       check(shared, wins, { expected, expected })
     end
     check("height", top, { 8, 8 })
   end)
 
-  case("isolates four simultaneously active positions and equalizes only the selected edge", function()
+  case("allocates with default options and exposes the capability for current edgebars only", function()
+    local a, b = pane(project), pane(symbols)
+    local opts = { left = { project, symbols } }
+    require("edgy").setup(opts)
+    local previous = assert(bar())
+    -- This is the capability query used by UNX-snacks.
+    assert.is_true(interactive.enabled(previous))
+    assert.is_false(interactive.enabled(nil))
+    assert.is_false(interactive.enabled({ pos = "left" }))
+    check("width", { a, b }, { 30, 30 })
+    resize(a, "width", 4)
+    check("width", { a, b }, { 34, 34 })
+    resize(b, "width", -2)
+    check("width", { a, b }, { 32, 32 })
+
+    require("edgy").setup(opts)
+    local current = assert(bar())
+    assert.is_false(interactive.enabled(previous))
+    assert.is_true(interactive.enabled(current))
+    check("width", { a, b }, { 30, 30 })
+    resize(b, "width", -2)
+    check("width", { a, b }, { 28, 28 })
+
+    require("edgy").setup()
+    assert.is_nil(bar())
+    assert.is_false(interactive.enabled(current))
+  end)
+
+  case("isolates four positions and equalizes only the selected edge", function()
     local edges, panes = {}, {}
     for _, pos in ipairs(positions) do
       local first, second = "edgy_" .. pos .. "_a", "edgy_" .. pos .. "_b"
-      edges[pos] = { active = true, views = { first, second } }
+      edges[pos] = { views = { first, second } }
       panes[pos] = { pane(first, true), pane(second, true) }
     end
     setup_edges(edges)
@@ -1215,7 +1196,7 @@ describe("interactive resize", function()
   case("keeps horizontal tab allocations separate and rejects off-tab references", function()
     local first_tab = api.nvim_get_current_tabpage()
     local a, b = pane(project), pane(symbols)
-    setup_edges({ bottom = { active = true, views = { project, symbols } } })
+    setup_edges({ bottom = { views = { project, symbols } } })
     local initial = dimensions("width", { a, b })
     resize(a, "width", 4)
     resize(b, "height", 2)
@@ -1253,11 +1234,11 @@ describe("interactive resize", function()
     check("height", { a, b }, { 6, 6 })
   end)
 
-  case("retains shared sizes but resets allocations when a pane moves between active horizontal edges", function()
+  case("retains shared sizes but resets allocations when a pane moves between horizontal edges", function()
     local a, b, c, d = pane(project), pane(symbols), pane(right_ft), pane("edgy_bottom_b")
     setup_edges({
-      top = { active = true, views = { project, symbols } },
-      bottom = { active = true, views = { right_ft, "edgy_bottom_b" } },
+      top = { views = { project, symbols } },
+      bottom = { views = { right_ft, "edgy_bottom_b" } },
     })
     resize(a, "height", 3)
     resize(c, "height", 5)
@@ -1281,40 +1262,6 @@ describe("interactive resize", function()
     resize(bottom[2], "width", 2)
     check("width", bottom, { 46, 48, 44 })
     check("width", { b }, { vim.o.columns })
-  end)
-
-  case("warns once for multiple animated opt-ins without requiring left and uses stock horizontal resize", function()
-    local top = { pane(project), pane(symbols) }
-    local bottom = { pane(settings), pane(right_ft) }
-    local warnings = {}
-    vim.notify = function(msg, level)
-      if level == vim.log.levels.WARN and tostring(msg):lower():find("interactive", 1, true) then
-        warnings[#warnings + 1] = msg
-      end
-    end
-    setup_edges({
-      top = { active = true, views = { project, symbols } },
-      bottom = { active = true, views = { settings, right_ft } },
-    }, { animate = { enabled = true, fps = 60, cps = 6000 } })
-    local function settle()
-      assert.is_true(vim.wait(1000, function()
-        return not animate.is_active()
-      end))
-    end
-    settle()
-    for _, pair in ipairs({ { "top", top }, { "bottom", bottom } }) do
-      local pos, wins = unpack(pair)
-      assert.is_false(interactive.enabled(bar(pos)))
-      resize(wins[1], "height", 3)
-      settle()
-      resize(wins[2], "height", -1)
-      settle()
-      check("height", wins, { 9, 9 })
-    end
-    assert.is_true(vim.wait(1000, function()
-      return #warnings > 0
-    end))
-    assert.are.equal(1, #warnings)
   end)
 
   case("left applies feasible min_size per axis through transfers and resets", function()
@@ -1404,40 +1351,6 @@ describe("interactive resize", function()
     check("height", wins, { 21, 1, 11, 2 })
   end)
 
-  case("leaves min_size inactive on stock and animated edges", function()
-    local a, b = pane(project), pane(symbols)
-    local wins = { a, b }
-    local views = {
-      { ft = project, min_size = { height = 20, width = 110 } },
-      { ft = symbols, min_size = { height = 20, width = 60 } },
-    }
-    local function settle()
-      assert.is_true(vim.wait(1000, function()
-        return not animate.is_active()
-      end))
-    end
-    local opts = { options = { top = { min_size = 12 } } }
-    setup_edges({ top = { views = views }, left = { active = true, views = { settings } } }, opts)
-    check("height", wins, { 6, 6 })
-    check("width", wins, { 70, 69 })
-    resize(a, "height", 2)
-    check("height", wins, { 8, 8 })
-    setup_edges(
-      { top = { active = true, views = views } },
-      vim.tbl_extend("force", opts, { animate = { enabled = true, fps = 60, cps = 6000 } })
-    )
-    settle()
-    assert.is_false(interactive.enabled(bar("top")))
-    bar("top"):equalize()
-    layout.update()
-    settle()
-    check("height", wins, { 6, 6 })
-    check("width", wins, { 70, 69 })
-    resize(b, "height", 2)
-    settle()
-    check("height", wins, { 8, 8 })
-  end)
-
   case("validates malformed edgebar min_size with its options path", function()
     for _, bad in ipairs({ false, "5", {}, 0, -1, 0.5, math.huge, 0 / 0 }) do
       local ok, err = pcall(require("edgy").setup, { options = { right = { min_size = bad } } })
@@ -1459,19 +1372,19 @@ describe("interactive resize", function()
     }
     for _, entry in ipairs(bad) do
       local ok, err = pcall(setup_edges, {
-        right = { active = true, views = { settings, { ft = symbols, min_size = entry[1] } } },
+        right = { views = { settings, { ft = symbols, min_size = entry[1] } } },
       })
       assert.is_false(ok)
       assert.is_truthy(tostring(err):find(entry[2], 1, true), tostring(err))
     end
   end)
 
-  case("isolates min_size overrides across tabs and opted-in positions", function()
+  case("isolates min_size overrides across tabs and positions", function()
     local first_tab = api.nvim_get_current_tabpage()
     local a, b = pane(project), pane(right_ft)
     setup_edges({
-      left = { active = true, views = { { ft = project, min_size = { width = 30 } } } },
-      right = { active = true, views = { { ft = right_ft, min_size = { width = 35 } } } },
+      left = { views = { { ft = project, min_size = { width = 30 } } } },
+      right = { views = { { ft = right_ft, min_size = { width = 35 } } } },
     })
     resize(a, "width", 7)
     check("width", { a, b }, { 37, 35 })
@@ -1498,50 +1411,49 @@ describe("interactive resize", function()
   end)
 
   case("reconciles horizontal split allocations when the terminal shrinks and regrows", function()
-    local a, b, stock = pane(project), pane(symbols), pane(right_ft)
+    local a, b, sidebar = pane(project), pane(symbols), pane(right_ft)
     setup_edges({
-      top = { active = true, views = { project, symbols } },
+      top = { views = { project, symbols } },
       left = { views = { right_ft } },
     })
     local wins = { a, b }
-    resize(stock, "width", 2)
-    check("width", { stock }, { 22 })
+    resize(sidebar, "width", 2)
+    check("width", { sidebar }, { 22 })
     resize(a, "height", 3)
     check("height", wins, { 9, 9 })
     resize(a, "width", 200)
-    -- Reserve the 22-column stock bar and its separator, plus the top panes' separator.
+    -- Reserve the 22-column sidebar and its separator, plus the top panes' separator.
     check("width", wins, { 115, 1 })
 
     terminal_resize(80)
     check("width", wins, { 55, 1 })
     check_split_positions("top", wins)
     check("height", wins, { 9, 9 })
-    check("width", { stock }, { 22 })
+    check("width", { sidebar }, { 22 })
     terminal_resize(140)
     check("width", wins, { 85, 31 })
-    check("width", { stock }, { 22 })
+    check("width", { sidebar }, { 22 })
     resize(b, "width", 2)
     check("width", wins, { 83, 33 })
     check_split_positions("top", wins)
     check("height", wins, { 9, 9 })
-    check("width", { stock }, { 22 })
+    check("width", { sidebar }, { 22 })
   end)
 
   case("restores configured minima after a terminal budget change with a competing edge", function()
-    local a, b, stock = pane(project), pane(symbols), pane(right_ft)
+    local a, b, sidebar = pane(project), pane(symbols), pane(right_ft)
     setup_edges({
       top = {
-        active = true,
         views = {
           { ft = project, min_size = { width = 55, height = 9 } },
           { ft = symbols, min_size = { width = 55 } },
         },
       },
-      left = { views = { { ft = right_ft, min_size = { width = 70 } } } },
+      left = { views = { right_ft } },
     })
     local wins = { a, b }
-    resize(stock, "width", 2)
-    check("width", { stock }, { 22 })
+    resize(sidebar, "width", 2)
+    check("width", { sidebar }, { 22 })
     check("height", wins, { 9, 9 })
     check("width", wins, { 58, 58 })
     terminal_resize(81)
@@ -1558,7 +1470,7 @@ describe("interactive resize", function()
     assert.is_true(recovered[1] >= 55 and recovered[2] >= 55)
     check("width", wins, recovered)
     check("height", wins, { 9, 9 })
-    check("width", { stock }, { 22 })
+    check("width", { sidebar }, { 22 })
     resize(a, "width", 100)
     check("width", wins, { 61, 55 })
     check_split_positions("top", wins)
@@ -1569,8 +1481,8 @@ describe("interactive resize", function()
     local c, d = pane(right_ft), pane(settings)
     local wins = { a, b, c, d }
     setup_edges({
-      left = { active = true, views = { { ft = project, min_size = { width = 64 } }, symbols } },
-      right = { active = true, views = { { ft = right_ft, min_size = { width = 37 } }, settings } },
+      left = { views = { { ft = project, min_size = { width = 64 } }, symbols } },
+      right = { views = { { ft = right_ft, min_size = { width = 37 } }, settings } },
     }, { options = { left = { min_size = 20 }, right = { min_size = 20 } } })
     check("width", wins, { 64, 64, 37, 37 })
     terminal_resize(85)
@@ -1603,7 +1515,7 @@ describe("interactive resize", function()
 
   -- Keep the headless grid resize last: Neovim 0.12 can otherwise carry stale
   -- grid state into the next test even after the windows are closed.
-  case("reconciles left width against a stock right sidebar when the terminal shrinks", function()
+  case("reconciles left width against the right sidebar when the terminal shrinks", function()
     local a, b, r = pane(project), pane(symbols), pane(right_ft)
     setup({ project, symbols }, { options = { left = { min_size = 20 } } })
     resize(r, "width", 6)

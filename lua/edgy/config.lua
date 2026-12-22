@@ -10,31 +10,12 @@ local defaults = {
   right = {}, ---@type (Edgy.View.Opts|string)[]
   top = {}, ---@type (Edgy.View.Opts|string)[]
 
-  ---@type table<Edgy.Pos, {size?:number|fun():number, min_size?:integer, wo?:vim.wo, interactive_resize?:boolean}>
+  ---@type table<Edgy.Pos, {size?:number|fun():number, min_size?:integer, wo?:vim.wo}>
   options = {
-    left = { size = 30, min_size = 1, interactive_resize = false },
-    bottom = { size = 10, min_size = 1, interactive_resize = false },
-    right = { size = 30, min_size = 1, interactive_resize = false },
-    top = { size = 10, min_size = 1, interactive_resize = false },
-  },
-  -- edgebar animations
-  animate = {
-    enabled = true,
-    fps = 30, -- frames per second
-    cps = 120, -- cells per second
-    on_begin = function()
-      vim.g.minianimate_disable = true
-    end,
-    on_end = function()
-      vim.g.minianimate_disable = false
-    end,
-    -- Spinner for pinned views that are loading.
-    -- if you have noice.nvim installed, you can use any spinner from it, like:
-    -- spinner = require("noice.util.spinners").spinners.circleFull,
-    spinner = {
-      frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
-      interval = 80,
-    },
+    left = { size = 30, min_size = 1 },
+    bottom = { size = 10, min_size = 1 },
+    right = { size = 30, min_size = 1 },
+    top = { size = 10, min_size = 1 },
   },
   -- enable this to exit Neovim when only edgy windows are left
   exit_when_last = false,
