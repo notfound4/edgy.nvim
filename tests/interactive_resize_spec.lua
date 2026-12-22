@@ -8,6 +8,7 @@ local project = "edgy_test_project"
 local settings = "edgy_test_config"
 local symbols = "edgy_test_symbols"
 local right_ft = "edgy_test_right"
+local opposite_sibling_ft = "edgy_test_opposite_sibling"
 local positions = { "left", "right", "top", "bottom" }
 local notify
 
@@ -259,6 +260,93 @@ local function exercise_pair(pos)
   check_split_positions(pos, wins)
 end
 
+local function check_float_changes(dim, wins, accepted, take_calls, noautocmd)
+  local failures = {}
+  local function unchanged(label)
+    assert.are.same(accepted, dimensions(dim, wins))
+    layout.update()
+    check(dim, wins, accepted)
+    local calls = take_calls()
+    if #calls > 0 then
+      failures[label] = calls
+    end
+  end
+  unchanged("idle")
+  local float = api.nvim_open_win(api.nvim_create_buf(false, true), false, {
+    noautocmd = noautocmd,
+    relative = "editor",
+    row = 2,
+    col = 2,
+    width = 10,
+    height = 6,
+    style = "minimal",
+  })
+  local ok, err = xpcall(function()
+    unchanged("open")
+    api["nvim_win_set_" .. dim](float, 12)
+    assert.are.equal(12, api["nvim_win_get_" .. dim](float))
+    unchanged("resize")
+    api.nvim_win_close(float, true)
+    unchanged("close")
+    assert.are.same({}, failures)
+  end, debug.traceback)
+  if api.nvim_win_is_valid(float) then
+    api.nvim_win_close(float, true)
+  end
+  assert(ok, err)
+end
+
+local function exercise_opposing(pos, opposite)
+  local shared, individual, base, span = axes(pos)
+  local a, b = pane(project), pane(symbols)
+  local c, d = pane(right_ft), pane(opposite_sibling_ft)
+  local wins = { a, b, c, d }
+  setup_edges({
+    [pos] = { active = true, views = { project, symbols } },
+    [opposite] = { active = true, views = { right_ft, opposite_sibling_ft } },
+  })
+
+  local function check_shared(first, second)
+    check(shared, wins, { first, first, second, second })
+  end
+  check_shared(base, base)
+  local initial = dimensions(individual, wins)
+  resize(a, individual, 2)
+  resize(c, individual, 3)
+  local allocations = { initial[1] + 2, initial[2] - 2, initial[3] + 3, initial[4] - 3 }
+  check(individual, wins, allocations)
+  resize(b, shared, 4)
+  resize(d, shared, 3)
+  check_shared(base + 4, base + 3)
+
+  resize(a, shared, span * 10)
+  local limit = dimensions(shared, wins)[1]
+  assert.is_true(limit > base + 4)
+  check_shared(limit, base + 3)
+  for _, win in ipairs({ b, a, b }) do
+    resize(win, shared, span * 10)
+    check_shared(limit, base + 3)
+  end
+  resize(b, shared, -2)
+  check_shared(limit - 2, base + 3)
+  resize(b, shared, span * 10)
+  check_shared(limit, base + 3)
+  resize(a, shared, -2)
+  check_shared(limit - 2, base + 3)
+  check(individual, wins, allocations)
+
+  resize(a, shared)
+  check_shared(base, base + 3)
+  check(individual, wins, allocations)
+  resize(a, shared, 2)
+  resize(b, individual)
+  check_shared(base + 2, base + 3)
+  check(individual, wins, { initial[1], initial[2], allocations[3], allocations[4] })
+  resize(d, shared)
+  check_shared(base + 2, base)
+  check(individual, wins, { initial[1], initial[2], allocations[3], allocations[4] })
+end
+
 local function exercise_min_size(pos)
   local shared, individual, base, span = axes(pos)
   local a, b, c = pane(project), pane(settings), pane(symbols)
@@ -331,6 +419,128 @@ describe("interactive resize", function()
     layout.update()
     -- Flush scheduled layout work and closed placeholder windows before the next grid resize.
     vim.wait(100)
+  end)
+
+  case("does not retry a blocked shared size for unrelated float changes", function()
+    local a, b, c = pane(project), pane(symbols), pane(right_ft)
+    local wins = { a, b, c }
+    setup_edges({
+      left = { active = true, views = { project, symbols } },
+      right = { active = true, views = { { ft = right_ft, min_size = { width = 50 } } } },
+    }, { options = { left = { size = 100 } } })
+    local state = interactive.states[api.nvim_get_current_tabpage()].left
+    layout.update()
+    local accepted = dimensions("width", wins)
+    check("width", wins, accepted)
+    assert.is_true(accepted[1] < 100)
+    assert.are.equal(100, assert(state.blocked_shared).size)
+
+    local set_width = api.nvim_win_set_width
+    local calls = {}
+    api.nvim_win_set_width = function(win, width)
+      if vim.tbl_contains(wins, win) then
+        calls[#calls + 1] = { win, width }
+      end
+      return set_width(win, width)
+    end
+    local ok, err = xpcall(function()
+      check_float_changes("width", wins, accepted, function()
+        local taken = calls
+        calls = {}
+        return taken
+      end)
+
+      assert.are.equal(100, assert(state.blocked_shared).size)
+      resize(b, "width", -1)
+      check("width", wins, { accepted[1] - 1, accepted[2] - 1, accepted[3] })
+      assert.is_true(#calls > 0)
+      resize(b, "width")
+      check("width", wins, accepted)
+      assert.are.equal(100, assert(state.blocked_shared).size)
+
+      calls = {}
+      terminal_resize(180)
+      check("width", wins, { 100, 100, 50 })
+      assert.is_true(#calls > 0)
+      assert.is_nil(state.blocked_shared)
+
+      resize(b, "width", 2)
+      check("width", wins, { 102, 102, 50 })
+      resize(a, "width", 1000)
+      local limit = dimensions("width", wins)[1]
+      assert.is_true(limit > 102)
+      resize(b, "width", 1000)
+      check("width", wins, { limit, limit, 50 })
+      resize(b, "width", -1)
+      check("width", wins, { limit - 1, limit - 1, 50 })
+    end, debug.traceback)
+    api.nvim_win_set_width = set_width
+    assert(ok, err)
+  end)
+
+  case("does not retry a blocked individual size for unrelated float changes", function()
+    local main = api.nvim_get_current_win()
+    local a, b = pane(project), pane(symbols)
+    local wins = { a, b }
+    setup({
+      { ft = project, collapsed = true },
+      { ft = symbols, min_size = { height = 10 } },
+    }, { wo = { winbar = true } })
+    local collapsed = dimensions("height", wins)
+    check("height", wins, collapsed)
+    assert.are.equal(1, collapsed[1])
+
+    -- Neovim reserves a content line for the focused pane, in addition to
+    -- its winbar. Bypass WinEnter so Edgy leaves the pane collapsed.
+    vim.cmd("noautocmd call win_gotoid(" .. a .. ")")
+    api.nvim_win_set_height(a, 2)
+    layout.update()
+    local state = interactive.states[api.nvim_get_current_tabpage()].left
+    local accepted = { 2, collapsed[2] - 1 }
+    check("height", wins, accepted)
+    assert.are.equal(1, assert(state.blocked_individual).sizes[a])
+
+    local move = vim.fn.win_move_statusline
+    local calls = {}
+    vim.fn.win_move_statusline = function(win, delta)
+      if vim.tbl_contains(wins, win) then
+        calls[#calls + 1] = { win, delta }
+      end
+      return move(win, delta)
+    end
+    local ok, err = xpcall(function()
+      -- BufWinEnter temporarily focuses the float during nvim_open_win.
+      -- Suppress that event here so the split's real minimum stays unchanged.
+      check_float_changes("height", wins, accepted, function()
+        local taken = calls
+        calls = {}
+        return taken
+      end, true)
+
+      vim.cmd("noautocmd call win_gotoid(" .. main .. ")")
+      layout.update()
+      check("height", wins, collapsed)
+      assert.is_true(#calls > 0)
+      assert.is_nil(state.blocked_individual)
+    end, debug.traceback)
+    vim.fn.win_move_statusline = move
+    assert(ok, err)
+  end)
+
+  case("left competes with an independently resized interactive right edge", function()
+    exercise_opposing("left", "right")
+  end)
+
+  case("right competes with an independently resized interactive left edge", function()
+    exercise_opposing("right", "left")
+  end)
+
+  case("top competes with an independently resized interactive bottom edge", function()
+    exercise_opposing("top", "bottom")
+  end)
+
+  case("bottom competes with an independently resized interactive top edge", function()
+    exercise_opposing("bottom", "top")
   end)
 
   case("uses the highest configured visible width minimum and reverses immediately", function()

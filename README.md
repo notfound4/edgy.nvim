@@ -258,7 +258,7 @@ require("edgy").setup({
 
 The individual allocator reserves natural minima and collapsed footprints when possible. It divides the remaining space proportionally to each pane's requested increase above its natural minimum, rounding to whole cells and breaking ties in layout order. If even the natural minima and footprints do not fit, Edgy trims the footprints first, then degrades to the geometry Neovim can represent.
 
-In an over-constrained individual layout, an explicit resize can redistribute space down to the natural minima rather than being blocked by the proportional starting sizes. Neovim's accepted sizes become the next resize baseline; rejected deltas do not accumulate. Edgy reapplies full minima when the budget permits. For a shared dimension, Neovim may clamp the entire bar, especially when bars compete; Edgy uses the accepted size and retries a blocked configured floor when the available geometry changes. There is no global allocation pass across bars.
+In an over-constrained individual layout, an explicit resize can redistribute space down to the natural minima rather than being blocked by the proportional starting sizes. Neovim's accepted sizes become the next resize baseline; rejected deltas do not accumulate. Edgy reapplies full minima when the budget permits. For a shared dimension, Neovim may clamp the entire bar, especially when bars compete; Edgy uses the accepted size and retries a blocked automatic target when split constraints change. There is no global allocation pass across bars.
 
 #### Shared and individual resizing
 
@@ -280,11 +280,11 @@ Without a manual shared size, initial layout, resets, equalization and layout re
 
 Direct writes to `vim.w.edgy_width` or `vim.w.edgy_height` are not consumer inputs to this policy; use `Window:resize()` instead.
 
-#### Current limitations and future evolutions
+#### Current limitations
 
-- **Animation:** if `animate.enabled = true`, Edgy warns once and retains stock resizing. Animated target reconciliation is a future evolution.
+- **Animation:** if `animate.enabled = true`, Edgy warns once for interactive opt-ins and retains stock sizing and animation.
 - **Bounds:** Configurable maxima and dynamic minima are not supported. Neovim has the final say when the grid or competing splits cannot honor all bounds.
-- **Membership persistence:** preserving individual manual allocations across hide/show, close/reopen, and other membership changes is a future evolution. This iteration deliberately resets them while retaining the shared manual size.
+- **Terminal shrink:** Explicit growth preserves the opposite bar's accepted size where feasible, but shrinking the terminal can clamp opposing bars asymmetrically. Regrowing the terminal does not restore rejected manual sizes.
 
 ## 🚀 Usage
 

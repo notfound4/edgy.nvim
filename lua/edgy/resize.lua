@@ -193,13 +193,40 @@ end
 -- A failed request becomes eligible again when the grid, split tree, or
 -- competing split geometry changes. Only take this snapshot after a clamp.
 local function geometry(dim)
+  local tree = vim.fn.winlayout()
+  local minimum = vim.o["winmin" .. dim]
+  -- At a zero minimum, Neovim reserves one content cell for the focused
+  -- split. Focus between floats does not change any split's minimum.
+  local current = minimum == 0 and vim.api.nvim_get_current_win()
   local wins = {}
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    wins[win] = { vim.api["nvim_win_get_" .. dim](win), vim.wo[win]["winfix" .. dim] }
+  ---@param node LayoutTuple
+  local function visit(node)
+    if node[1] == "leaf" then
+      local win = node[2]
+      -- Both dimensions matter: the enclosing frame may span the grid.
+      wins[win] = {
+        vim.api.nvim_win_get_width(win),
+        vim.api.nvim_win_get_height(win),
+        vim.api.nvim_win_get_position(win),
+        vim.wo[win]["winfix" .. dim],
+        dim == "height" and vim.wo[win].winbar ~= "",
+        win == current,
+      }
+    else
+      for _, child in ipairs(node[2]) do
+        visit(child)
+      end
+    end
   end
+  -- The constraint tree excludes floats; Edgy's discovery still sees them.
+  visit(tree)
   return {
-    grid = dim == "width" and vim.o.columns or vim.o.lines,
-    tree = vim.fn.winlayout(),
+    columns = vim.o.columns,
+    lines = vim.o.lines,
+    cmdheight = vim.o.cmdheight,
+    laststatus = vim.o.laststatus,
+    minimum = minimum,
+    tree = tree,
     wins = wins,
   }
 end
