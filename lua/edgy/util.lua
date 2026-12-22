@@ -2,6 +2,18 @@ local M = {}
 
 local uv = vim.uv or vim.loop
 
+function M.validate_min_size(name, value)
+  vim.validate({
+    [name] = {
+      value,
+      function(v)
+        return type(v) == "number" and v > 0 and v < math.huge and v == math.floor(v)
+      end,
+      "positive integer cell count",
+    },
+  })
+end
+
 ---@param opts? {finally:fun()}
 function M.try(fn, opts)
   opts = opts or {}

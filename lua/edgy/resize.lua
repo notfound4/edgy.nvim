@@ -4,18 +4,26 @@ local Util = require("edgy.util")
 local M = {}
 
 local animation_warning = false
+local opposite = { left = "right", right = "left", top = "bottom", bottom = "top" }
 
 ---@class Edgy.Resize.Individual
 ---@field signature string
 ---@field sizes table<number, integer>
+---@field budget integer
 
 ---@class Edgy.Resize.State
 ---@field shared? integer
+---@field shared_request? {size:integer, from:integer}
 ---@field individual? Edgy.Resize.Individual
+---@field blocked_shared? {size:integer, geometry:table}
+---@field blocked_individual? {sizes:table<number, integer>, geometry:table}
+---@field plan? {shared_minimum:integer, shared_size:integer, constrained_individual:boolean}
 
 ---@class Edgy.Resize.Item
 ---@field win Edgy.Window
 ---@field min integer
+---@field natural integer
+---@field hard integer
 ---@field size integer
 ---@field desired? integer
 ---@field automatic boolean
@@ -118,13 +126,14 @@ function M.reset(edgebar, dim)
   local shared, individual = dimensions(edgebar)
   local state = get_state(edgebar)
   if state then
-    if dim == nil then
+    if dim == nil or dim == shared then
       state.shared = nil
+      state.shared_request = nil
+      state.blocked_shared = nil
+    end
+    if dim == nil or dim == individual then
       state.individual = nil
-    elseif dim == shared then
-      state.shared = nil
-    elseif dim == individual then
-      state.individual = nil
+      state.blocked_individual = nil
     end
   end
 
@@ -157,18 +166,42 @@ end
 ---@param edgebar Edgy.Edgebar
 ---@param shared "width"|"height"
 local function shared_minimum(edgebar, shared)
-  local available = shared == "width" and vim.o.columns or vim.o.lines
-  local size = require("edgy.edgebar").size
-  local minimum = size(edgebar.size, available)
-
-  -- These are configured minima for the shared edgebar dimension, not exact sizes.
+  local minimum = edgebar.min_size
   for _, win in ipairs(edgebar.wins) do
-    if win.visible and win.view.size[shared] then
-      minimum = math.max(minimum, size(win.view.size[shared], available))
+    if win.visible and not win:is_pinned() and win.view.min_size then
+      minimum = math.max(minimum, win.view.min_size[shared] or 1)
     end
     minimum = math.max(minimum, visible_minimum(win, shared))
   end
   return minimum
+end
+
+local function shared_preference(edgebar, shared)
+  local available = shared == "width" and vim.o.columns or vim.o.lines
+  local size = require("edgy.edgebar").size
+  local preferred = edgebar.explicit_size and size(edgebar.size, available) or nil
+
+  for _, win in ipairs(edgebar.wins) do
+    local value = win.view.size[shared]
+    if value and win.visible and not win:is_pinned() then
+      preferred = math.max(preferred or 1, size(value, available))
+    end
+  end
+  return preferred or size(edgebar.size, available)
+end
+
+-- A failed request becomes eligible again when the grid, split tree, or
+-- competing split geometry changes. Only take this snapshot after a clamp.
+local function geometry(dim)
+  local wins = {}
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    wins[win] = { vim.api["nvim_win_get_" .. dim](win), vim.wo[win]["winfix" .. dim] }
+  end
+  return {
+    grid = dim == "width" and vim.o.columns or vim.o.lines,
+    tree = vim.fn.winlayout(),
+    wins = wins,
+  }
 end
 
 ---@param items Edgy.Resize.Item[]
@@ -214,15 +247,16 @@ end
 
 ---@param items Edgy.Resize.Item[]
 ---@param deficit integer
----@param include_locked boolean
+---@param eligible? fun(item:Edgy.Resize.Item):boolean
+---@param respect_hard? boolean
 ---@return integer remaining
-local function shrink(items, deficit, include_locked)
+local function shrink(items, deficit, eligible, respect_hard)
   local remaining = deficit
   while remaining > 0 do
     local changed = false
     for idx = #items, 1, -1 do
       local item = items[idx]
-      if (include_locked or not item.locked) and item.size > 0 and remaining > 0 then
+      if (not eligible or eligible(item)) and item.size > (respect_hard and item.hard or 0) and remaining > 0 then
         item.size = item.size - 1
         remaining = remaining - 1
         changed = true
@@ -237,7 +271,7 @@ end
 
 ---@param items Edgy.Resize.Item[]
 ---@param total integer
----@param manual? Edgy.Resize.Individual
+---@param manual boolean
 local function allocate(items, total, manual)
   local free = total
   local visible = {} ---@type Edgy.Resize.Item[]
@@ -259,9 +293,11 @@ local function allocate(items, total, manual)
 
   if free < 0 then
     -- Visible minima are only required when the budget can support them.
-    free = -shrink(items, -free, false)
+    free = -shrink(items, -free, function(item)
+      return not item.locked
+    end)
     if free < 0 then
-      free = -shrink(items, -free, true)
+      free = -shrink(items, -free)
     end
   end
   if free <= 0 then
@@ -310,30 +346,83 @@ local function allocate(items, total, manual)
   end
 end
 
----@param edgebar Edgy.Edgebar
----@param individual "width"|"height"
----@param total integer
----@param manual? Edgy.Resize.Individual
----@return table<number, integer>
-local function configured_sizes(edgebar, individual, total, manual)
-  local size = require("edgy.edgebar").size
+local function individual_items(edgebar, individual)
   local items = {} ---@type Edgy.Resize.Item[]
-
+  local wanted, natural, total = 0, 0, 0
+  local constrained = false
   for _, win in ipairs(edgebar.wins) do
+    local expanded = win.visible and not win:is_pinned()
+    local configured = win.view.min_size and win.view.min_size[individual]
+    constrained = constrained or configured ~= nil
+    local actual = get_size(win, individual)
+    local hard = individual == "width" and 1 or (vim.wo[win.win].winbar ~= "" and 1 or 0)
+    local base = visible_minimum(win, individual)
+    if not expanded then
+      base = edgebar.vertical and 1 or vim.fn.strdisplaywidth(win.view.get_title()) + 3
+    end
     local item = {
       win = win,
-      min = visible_minimum(win, individual),
-      size = 1,
+      min = math.max(base, expanded and configured or 0),
+      natural = base,
+      hard = math.min(hard, actual),
+      size = base,
       automatic = true,
-      locked = not win.visible,
+      locked = not expanded,
     } ---@type Edgy.Resize.Item
+    items[#items + 1] = item
+    wanted = wanted + item.min
+    natural = natural + base
+    total = total + actual
+  end
+  return items, total, wanted, natural, constrained
+end
 
-    if not win.visible then
-      if edgebar.vertical then
-        item.min = 1
-      else
-        item.min = vim.fn.strdisplaywidth(win.view.get_title()) + 3
-      end
+-- Normalize potentially huge configured minima before distributing their
+-- additional space. distribute() already rounds ties in layout order.
+local function proportional_minima(items, free)
+  local weights = {}
+  local largest = 0
+  for _, item in ipairs(items) do
+    weights[item] = item.min - item.natural
+    largest = math.max(largest, weights[item])
+  end
+  if free > 0 then
+    for _, item in ipairs(items) do
+      weights[item] = weights[item] / largest
+    end
+    distribute(items, free, weights)
+  end
+end
+
+local function reserve_footprints(items, deficit)
+  -- Trim title/placeholder footprints before sacrificing expanded content.
+  -- Width always keeps at least one cell; a height may reach zero only
+  -- without a winbar, and only if natural geometry itself does not fit.
+  deficit = shrink(items, deficit, function(item)
+    return item.locked
+  end, true)
+  shrink(items, deficit, nil, true)
+end
+
+local function configured_sizes(items, individual, total, wanted, natural, constrained, manual)
+  local size = require("edgy.edgebar").size
+  if constrained and wanted > total then
+    if natural > total then
+      reserve_footprints(items, natural - total)
+      return
+    elseif not manual or manual.budget ~= total then
+      proportional_minima(items, total - natural)
+      return
+    end
+    -- This budget cannot honor every configured floor. Let an explicit
+    -- transfer redistribute the proportional allocation down to natural floors.
+    for _, item in ipairs(items) do
+      item.min = item.natural
+    end
+  end
+  for _, item in ipairs(items) do
+    local win = item.win
+    if item.locked then
       item.automatic = false
     elseif manual then
       item.desired = manual.sizes[win.win] or get_size(win, individual)
@@ -345,16 +434,9 @@ local function configured_sizes(edgebar, individual, total, manual)
         item.automatic = false
       end
     end
-    item.size = item.min
-    items[#items + 1] = item
   end
 
-  allocate(items, total, manual)
-  local sizes = {} ---@type table<number, integer>
-  for _, item in ipairs(items) do
-    sizes[item.win.win] = item.size
-  end
-  return sizes
+  allocate(items, total, manual ~= nil)
 end
 
 ---@param edgebar Edgy.Edgebar
@@ -368,32 +450,54 @@ function M.calculate(edgebar)
   vim.o.winminwidth = 1
 
   local shared, individual = dimensions(edgebar)
-  local state = get_state(edgebar)
-  local total = 0
+  local state = assert(get_state(edgebar, true))
+  local minimum = shared_minimum(edgebar, shared)
+  local request = state.shared_request
+  local shared_size = math.max(minimum, request and request.size or state.shared or shared_preference(edgebar, shared))
   -- Include only the pane sizes; Neovim has already reserved the separators.
-  for _, win in ipairs(edgebar.wins) do
-    total = total + get_size(win, individual)
-  end
-
-  local shared_size = shared_minimum(edgebar, shared)
-  if state and state.shared then
-    shared_size = math.max(shared_size, state.shared)
-  end
+  local items, total, wanted, natural, constrained = individual_items(edgebar, individual)
+  state.plan = { shared_minimum = minimum, shared_size = shared_size, constrained_individual = constrained }
 
   edgebar.bounds = { width = 0, height = 0 }
   edgebar.bounds[shared] = shared_size
   edgebar.bounds[individual] = total
 
-  local manual = state and state.individual or nil
+  local manual = state.individual
   if manual and manual.signature ~= membership_signature(edgebar) then
     state.individual = nil
     manual = nil
   end
 
-  local sizes = configured_sizes(edgebar, individual, total, manual)
-  for _, win in ipairs(edgebar.wins) do
-    win[shared] = shared_size
-    win[individual] = sizes[win.win]
+  configured_sizes(items, individual, total, wanted, natural, constrained, manual)
+  local blocked_shared = state.blocked_shared
+  local blocked_individual = state.blocked_individual
+  if
+    blocked_shared
+    and (request or blocked_shared.size ~= shared_size or not vim.deep_equal(blocked_shared.geometry, geometry(shared)))
+  then
+    state.blocked_shared = nil
+    blocked_shared = nil
+  end
+  if blocked_individual then
+    local same = constrained and vim.deep_equal(blocked_individual.geometry, geometry(individual))
+    for _, item in ipairs(items) do
+      same = same and blocked_individual.sizes[item.win.win] == item.size
+    end
+    if not same then
+      state.blocked_individual = nil
+      blocked_individual = nil
+    end
+  end
+  for _, item in ipairs(items) do
+    local win = item.win
+    win[shared] = blocked_shared and get_size(win, shared) or shared_size
+    win[individual] = blocked_individual and get_size(win, individual) or item.size
+  end
+  if blocked_shared then
+    edgebar.bounds[shared] = edgebar.wins[1][shared]
+  end
+  if manual then
+    manual.budget = total
   end
 
   for _, win in ipairs(edgebar.wins) do
@@ -407,8 +511,20 @@ end
 function M.apply(edgebar)
   local shared, individual = dimensions(edgebar)
   local first = edgebar.wins[1]
-  if get_size(first, shared) ~= first[shared] then
-    vim.api["nvim_win_set_" .. shared](first.win, first[shared])
+  local current = get_size(first, shared)
+  if current ~= first[shared] then
+    local grid = shared == "width" and vim.o.columns or vim.o.lines
+    local set_size = vim.api["nvim_win_set_" .. shared]
+    local state = get_state(edgebar)
+    local other = Config.layout[opposite[edgebar.pos]]
+    local competing = state and state.shared_request and first[shared] > current and other and other.wins[1]
+    local reserved = competing and get_size(competing, shared)
+    set_size(first.win, math.min(first[shared], grid))
+    -- Neovim can use the opposite bar as a donor (even with winfixwidth).
+    -- Give those cells back so a manual grow only claims available space.
+    if reserved and get_size(competing, shared) < reserved then
+      set_size(competing.win, reserved)
+    end
   end
 
   -- Fix each boundary in order without changing the enclosing frame. In
@@ -434,37 +550,65 @@ function M.reconcile(edgebar)
   if not state then
     return
   end
+  local plan = state.plan
+  local request = state.shared_request
+  state.plan = nil
+  state.shared_request = nil
   if #edgebar.wins == 0 then
     state.individual = nil
+    state.blocked_shared = nil
+    state.blocked_individual = nil
     return
   end
 
-  if state.shared then
-    local reference ---@type Edgy.Window?
-    for _, win in ipairs(edgebar.wins) do
-      if win.visible and win:is_valid() then
-        reference = win
-        break
-      end
+  if plan then
+    local accepted = get_size(edgebar.wins[1], shared)
+    local minimum = plan.shared_minimum
+    local moved_as_requested = request
+      and (
+        (request.size > request.from and accepted > request.from)
+        or (request.size < request.from and accepted < request.from)
+      )
+    if moved_as_requested then
+      state.shared = accepted
+    -- An automatic increase to meet a temporary floor is not manual growth.
+    elseif state.shared and (state.shared >= minimum or accepted < state.shared) then
+      state.shared = accepted
     end
-    if reference then
-      state.shared = get_size(reference, shared)
-      for _, win in ipairs(edgebar.wins) do
-        if win:is_valid() then
-          win[shared] = get_size(win, shared)
-        end
-      end
+    local target = not request and plan.shared_size or math.max(minimum, state.shared or accepted)
+    -- Cache an automatic clamp, not a rejected manual request.
+    state.blocked_shared = accepted ~= target and { size = target, geometry = geometry(shared) } or nil
+    edgebar.bounds[shared] = accepted
+    for _, win in ipairs(edgebar.wins) do
+      win[shared] = get_size(win, shared)
     end
   end
 
   local manual = state.individual
-  if manual and manual.signature == membership_signature(edgebar) then
+  if manual and manual.signature ~= membership_signature(edgebar) then
+    manual = nil
+  end
+  local constrained = plan and plan.constrained_individual
+  if manual or constrained then
+    local total, changed = 0, false
+    local targets = {}
     for _, win in ipairs(edgebar.wins) do
       if win:is_valid() then
         local accepted = get_size(win, individual)
-        manual.sizes[win.win] = accepted
+        total = total + accepted
+        targets[win.win] = win[individual]
+        changed = changed or accepted ~= win[individual]
+        if manual then
+          manual.sizes[win.win] = accepted
+        end
         win[individual] = accepted
       end
+    end
+    if constrained then
+      if changed and not state.blocked_individual and total == edgebar.bounds[individual] then
+        state.blocked_individual = { sizes = targets, geometry = geometry(individual) }
+      end
+      edgebar.bounds[individual] = total
     end
   end
 end
@@ -486,9 +630,14 @@ local function transfer(active, amount, individual, state)
     state.individual = nil
   end
 
-  local sizes = {} ---@type table<number, integer>
-  for _, win in ipairs(edgebar.wins) do
-    sizes[win.win] = get_size(win, individual)
+  local items, total, wanted, natural, constrained = individual_items(edgebar, individual)
+  if constrained and natural > total then
+    return -- All available cells are needed for natural minima and footprints.
+  end
+  local sizes, floors = {}, {}
+  for _, item in ipairs(items) do
+    sizes[item.win.win] = get_size(item.win, individual)
+    floors[item.win.win] = wanted > total and item.natural or item.min
   end
 
   local function eligible(win)
@@ -512,14 +661,13 @@ local function transfer(active, amount, individual, state)
   end
 
   local requested = math.abs(amount)
-  local active_room = amount < 0 and math.max(sizes[active.win] - visible_minimum(active, individual), 0) or requested
+  local active_room = amount < 0 and math.max(sizes[active.win] - floors[active.win], 0) or requested
   if active_room <= 0 then
     return
   end
 
   for _, neighbor in ipairs(neighbors) do
-    local neighbor_room = amount > 0 and math.max(sizes[neighbor.win] - visible_minimum(neighbor, individual), 0)
-      or requested
+    local neighbor_room = amount > 0 and math.max(sizes[neighbor.win] - floors[neighbor.win], 0) or requested
     local delta = math.min(requested, active_room, neighbor_room)
     if delta > 0 then
       if amount > 0 then
@@ -529,7 +677,8 @@ local function transfer(active, amount, individual, state)
         sizes[active.win] = sizes[active.win] - delta
         sizes[neighbor.win] = sizes[neighbor.win] + delta
       end
-      state.individual = { signature = signature, sizes = sizes }
+      state.blocked_individual = nil
+      state.individual = { signature = signature, sizes = sizes, budget = total }
       return
     end
   end
@@ -564,12 +713,18 @@ function M.resize(window, dim, amount)
   if amount == nil then
     M.reset(edgebar, dim)
   elseif amount ~= 0 then
-    local state = assert(get_state(edgebar, true))
     if dim == shared then
+      local from = get_size(window, shared)
       local minimum = shared_minimum(edgebar, shared)
-      state.shared = math.max(minimum, math.floor(get_size(window, shared) + amount))
+      -- When the minimum is infeasible, a shrink must not become a grow.
+      local target = math.max(math.min(minimum, from), math.floor(from + amount))
+      if target == from then
+        return
+      end
+      local state = assert(get_state(edgebar, true))
+      state.shared_request = { size = target, from = from }
     else
-      transfer(window, math.floor(amount), individual, state)
+      transfer(window, math.floor(amount), individual, assert(get_state(edgebar, true)))
     end
   end
 

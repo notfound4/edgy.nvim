@@ -187,7 +187,7 @@ local function exercise_edge(pos)
     [pos] = {
       active = true,
       views = {
-        { ft = project, size = { [shared] = base + 2, [individual] = span * 2 } },
+        { ft = project, size = { [individual] = span * 2 }, min_size = { [shared] = base + 2 } },
         { ft = settings, size = { [individual] = span * 2 } },
         symbols,
       },
@@ -259,6 +259,54 @@ local function exercise_pair(pos)
   check_split_positions(pos, wins)
 end
 
+local function exercise_min_size(pos)
+  local shared, individual, base, span = axes(pos)
+  local a, b, c = pane(project), pane(settings), pane(symbols)
+  local wins = { a, b, c }
+  setup_edges({
+    [pos] = {
+      active = true,
+      views = {
+        { ft = project, min_size = { [shared] = base + 3 } },
+        { ft = settings, size = { [shared] = base + 2, [individual] = 3 }, min_size = { [individual] = 8 } },
+        { ft = symbols, min_size = { [shared] = base + 5, [individual] = 7 } },
+      },
+    },
+  })
+
+  local budget = span - 2
+  local first = 1 + math.ceil((budget - 16) / 2)
+  local last = budget - first - 8
+  local initial = { first, 8, last }
+  local shared_min = { base + 5, base + 5, base + 5 }
+  check(individual, wins, initial)
+  check(shared, wins, shared_min)
+  resize(b, shared, -span)
+  check(shared, wins, shared_min)
+  resize(c, shared, 2)
+  check(shared, wins, { base + 7, base + 7, base + 7 })
+
+  resize(b, individual, -span)
+  check(individual, wins, initial)
+  resize(b, individual, span)
+  check(individual, wins, { first, budget - first - 7, 7 })
+  resize(b, individual, -2)
+  check(individual, wins, { first, budget - first - 9, 9 })
+  resize(a, shared)
+  check(shared, wins, shared_min)
+  check(individual, wins, { first, budget - first - 9, 9 })
+  resize(c, shared, 3)
+  resize(c, individual)
+  check(shared, wins, { base + 8, base + 8, base + 8 })
+  check(individual, wins, initial)
+  resize(a, individual, -2)
+  bar(pos):equalize()
+  layout.update()
+  check(shared, wins, shared_min)
+  check(individual, wins, initial)
+  check_split_positions(pos, wins)
+end
+
 describe("interactive resize", function()
   before_each(function()
     notify = vim.notify
@@ -287,7 +335,7 @@ describe("interactive resize", function()
 
   case("uses the highest configured visible width minimum and reverses immediately", function()
     local a, b = pane(project), pane(symbols)
-    setup({ { ft = project, size = { width = 24 } }, symbols })
+    setup({ { ft = project, min_size = { width = 24 } }, symbols })
     local wins = { a, b }
     check("width", wins, { 24, 24 })
     resize(a, "width", 6)
@@ -298,6 +346,236 @@ describe("interactive resize", function()
     end
     resize(b, "width", 2)
     check("width", wins, { 26, 26 })
+  end)
+
+  local function explorer_symbols(explicit)
+    local explorer, outline = pane(project), pane(symbols)
+    local wins = { explorer, outline }
+    require("edgy").setup({
+      animate = { enabled = false },
+      options = { left = { size = explicit and 30 or nil, interactive_resize = true } },
+      left = {
+        {
+          ft = project,
+          title = "Explorer",
+          size = { width = 0.2, height = 0.5 },
+          min_size = { width = 5, height = 10 },
+        },
+        { ft = symbols, title = "Symbols", size = { width = 0.2 }, min_size = { width = 5, height = 10 } },
+      },
+      wo = { winbar = false },
+    })
+    local preference = explicit and 30 or 28
+    local width = function(value)
+      check("width", wins, { value, value })
+      assert.are.equal(value, bar().bounds.width)
+    end
+    local initial = dimensions("height", wins)
+    check("height", wins, { 18, 19 })
+    width(preference)
+    resize(outline, "width", -2)
+    width(preference - 2)
+    resize(explorer, "width", -1000)
+    resize(outline, "width", -1000)
+    width(5)
+    resize(outline, "width", 1)
+    width(6)
+    resize(explorer, "width", 1000)
+    local upper = api.nvim_win_get_width(outline)
+    assert.is_true(upper > preference and upper < vim.o.columns)
+    width(upper)
+    local at_maximum = vim.deepcopy(interactive.states)
+    resize(outline, "width", 1000)
+    width(upper)
+    assert.are.same(at_maximum, interactive.states)
+    resize(outline, "width", -1)
+    width(upper - 1)
+    resize(explorer, "height", -1000)
+    check("height", wins, { 10, 27 })
+    resize(explorer, "height", 2)
+    check("height", wins, { 12, 25 })
+    resize(outline, "width")
+    width(preference)
+    check("height", wins, { 12, 25 })
+    resize(explorer, "width", -4)
+    resize(outline, "height")
+    width(preference - 4)
+    check("height", wins, initial)
+    resize(explorer, "height", -3)
+    bar():equalize()
+    layout.update()
+    width(preference)
+    check("height", wins, initial)
+  end
+
+  case("starts Explorer and Symbols at fractional width with inherited edge size", function()
+    explorer_symbols(false)
+  end)
+
+  case("starts Explorer and Symbols at explicitly configured default edge size", function()
+    explorer_symbols(true)
+  end)
+
+  case("recomputes functional preferences on reset and does not mutate reused setup options", function()
+    local a, b = pane(project), pane(symbols)
+    local wins = { a, b }
+    local view_size, edge_size = 18, 19
+    local opts = {
+      animate = { enabled = false },
+      options = { left = { interactive_resize = true, min_size = 8 } },
+      left = {
+        {
+          ft = project,
+          size = {
+            width = function()
+              return view_size
+            end,
+          },
+          min_size = {
+            width = 6,
+          },
+        },
+        { ft = symbols, size = { width = 16 } },
+      },
+      wo = { winbar = false },
+    }
+    local apply = function(expected)
+      local snapshot = vim.deepcopy(opts)
+      require("edgy").setup(opts)
+      assert.are.same(snapshot, opts)
+      check("width", wins, { expected, expected })
+    end
+    apply(18)
+    view_size = 12
+    resize(a, "width")
+    check("width", wins, { 16, 16 })
+    resize(b, "width", -100)
+    check("width", wins, { 8, 8 })
+    view_size = 17
+    apply(17)
+    opts.options.left.size = function()
+      return edge_size
+    end
+    apply(19)
+    edge_size = 11
+    resize(b, "width")
+    check("width", wins, { 17, 17 })
+    opts.left = { project, symbols }
+    opts.options.left.size = nil
+    apply(30)
+  end)
+
+  case("recomputes visible preferences and temporarily clamps the manual baseline to joining minima", function()
+    local a = pane(project)
+    setup({
+      { ft = project, size = { width = 22 } },
+      { ft = symbols, size = { width = 38 }, min_size = { width = 25 } },
+    })
+    check("width", { a }, { 22 })
+    local b = pane(symbols)
+    local wins = { a, b }
+    layout.update()
+    check("width", wins, { 38, 38 })
+    local function show(visible)
+      local cmd = vim.cmd
+      vim.cmd = function(command, ...)
+        if command ~= "redrawstatus!" then
+          return cmd(command, ...)
+        end
+      end
+      local w = window(b)
+      local ok, err = pcall(w.show, w, visible)
+      vim.cmd = cmd
+      assert(ok, err)
+      layout.update()
+      assert.are.equal(visible, window(b).visible)
+    end
+    show(false)
+    check("width", wins, { 22, 22 })
+    resize(a, "width", -10)
+    check("width", wins, { 12, 12 })
+    show(true)
+    check("width", wins, { 25, 25 })
+    show(false)
+    check("width", wins, { 12, 12 })
+    show(true)
+    resize(b, "width", 2)
+    check("width", wins, { 27, 27 })
+    window(b):close()
+    layout.update()
+    check("width", { a }, { 27 })
+    resize(a, "width")
+    check("width", { a }, { 22 })
+  end)
+
+  local function shared_floor(pos)
+    local shared, _, base = axes(pos)
+    local a, b = pane(project), pane(symbols)
+    local wins = { a, b }
+    setup_edges({
+      [pos] = { active = true, views = { project, symbols } },
+    }, { wo = { winbar = true }, options = { [pos] = { min_size = 1 } } })
+    check(shared, wins, { base, base })
+    local minimum = shared == "height" and 2 or 1
+    assert.is_not.equal("", vim.wo[a].winbar)
+    resize(a, shared, -1000)
+    check(shared, wins, { minimum, minimum })
+    resize(b, shared, 1)
+    check(shared, wins, { minimum + 1, minimum + 1 })
+    resize(a, shared)
+    check(shared, wins, { base, base })
+  end
+
+  case("allows left width below its preference down to the natural floor", function()
+    shared_floor("left")
+  end)
+
+  case("allows right width below its preference down to the natural floor", function()
+    shared_floor("right")
+  end)
+
+  case("allows top height below its preference down to the natural winbar floor", function()
+    shared_floor("top")
+  end)
+
+  case("allows bottom height below its preference down to the natural winbar floor", function()
+    shared_floor("bottom")
+  end)
+
+  case("preserves opposite accepted stock geometry during oversized shared growth on all edges", function()
+    local opposite = { left = "right", right = "left", top = "bottom", bottom = "top" }
+    for _, pos in ipairs(positions) do
+      vim.cmd("tabnew")
+      local shared, _, base = axes(pos)
+      local a, b, stock = pane(project, true), pane(symbols, true), pane(right_ft, true)
+      local wins = { a, b }
+      setup_edges({
+        [pos] = { active = true, views = { project, symbols } },
+        [opposite[pos]] = { views = { right_ft } },
+      })
+      resize(stock, shared, 3)
+      local stock_size = base + 3
+      check(shared, { stock }, { stock_size })
+      check(shared, wins, { base, base })
+
+      resize(a, shared, 1000)
+      local upper = api["nvim_win_get_" .. shared](a)
+      local grid = shared == "width" and vim.o.columns or vim.o.lines
+      assert.is_true(upper > base and upper + stock_size < grid, pos)
+      check(shared, wins, { upper, upper })
+      check(shared, { stock }, { stock_size })
+
+      resize(b, shared, 1000)
+      check(shared, wins, { upper, upper })
+      check(shared, { stock }, { stock_size })
+
+      resize(b, shared, -2)
+      check(shared, wins, { upper - 2, upper - 2 })
+      check(shared, { stock }, { stock_size })
+
+      vim.cmd("tabclose!")
+      layout.update()
+    end
   end)
 
   case("reverses from the accepted upper width through either sibling", function()
@@ -829,6 +1107,186 @@ describe("interactive resize", function()
     assert.are.equal(1, #warnings)
   end)
 
+  case("left applies feasible min_size per axis through transfers and resets", function()
+    exercise_min_size("left")
+  end)
+
+  case("right applies feasible min_size per axis through transfers and resets", function()
+    exercise_min_size("right")
+  end)
+
+  case("top applies feasible min_size per axis through transfers and resets", function()
+    exercise_min_size("top")
+  end)
+
+  case("bottom applies feasible min_size per axis through transfers and resets", function()
+    exercise_min_size("bottom")
+  end)
+
+  case("excludes collapsed and pinned min_size until the real pane is expanded", function()
+    local function show(win, visible)
+      local cmd = vim.cmd
+      vim.cmd = function(command, ...)
+        -- Avoid the Neovim 0.12 headless statusline redraw assertion during a split transition.
+        if command ~= "redrawstatus!" then
+          return cmd(command, ...)
+        end
+      end
+      local w = window(win)
+      local ok, err = pcall(w.show, w, visible)
+      vim.cmd = cmd
+      assert(ok, err)
+      layout.update()
+    end
+    local a, b = pane(project), pane(symbols)
+    setup({
+      { ft = project, size = { width = 25 }, min_size = { width = 23, height = 1 } },
+      { ft = symbols, collapsed = true, min_size = { width = 35, height = 27 } },
+      { ft = settings, pinned = true, min_size = { width = 60, height = 80 } },
+    })
+    local pinned = assert(bar().views[3].pinned_win).win
+    local wins = { a, b, pinned }
+    check("width", wins, { 25, 25, 25 })
+    check("height", wins, { 34, 1, 1 })
+
+    show(b, true)
+    check("width", wins, { 35, 35, 35 })
+    check("height", wins, { 5, 30, 1 })
+    resize(b, "height", -100)
+    check("height", wins, { 8, 27, 1 })
+    show(b, false)
+    check("width", wins, { 25, 25, 25 })
+    check("height", wins, { 34, 1, 1 })
+    local retained = window(b)
+    window(b):close()
+    layout.update()
+    local remaining = { a, pinned }
+    check_stale(retained, remaining)
+    resize(a, "width")
+    check("width", remaining, { 25, 25 })
+    b = pane(symbols)
+    layout.update()
+    wins = { a, b, pinned }
+    show(b, true)
+    check("width", wins, { 35, 35, 35 })
+    check("height", wins, { 5, 30, 1 })
+  end)
+
+  case("reserves winbar minima and a collapsed footprint before proportional allocation", function()
+    local small = "edgy_test_small"
+    local a, b, c, d = pane(project), pane(settings), pane(symbols), pane(small)
+    setup({
+      { ft = project, min_size = { height = 42 } },
+      { ft = settings, collapsed = true, min_size = { height = 70 } },
+      { ft = symbols, min_size = { height = 22 } },
+      { ft = small, min_size = { height = 1 } },
+    }, { wo = { winbar = true } })
+    local wins = { a, b, c, d }
+    -- Of 35 rows, reserve 2 + 1 + 2 + 2, then share 28 in the ratio 40:20.
+    check("height", wins, { 21, 1, 11, 2 })
+    resize(a, "height", 100)
+    check("height", wins, { 30, 1, 2, 2 })
+    resize(a, "height", 1)
+    check("height", wins, { 30, 1, 2, 2 })
+    resize(a, "height", -3)
+    check("height", wins, { 27, 1, 5, 2 })
+    resize(c, "height")
+    check("height", wins, { 21, 1, 11, 2 })
+  end)
+
+  case("leaves min_size inactive on stock and animated edges", function()
+    local a, b = pane(project), pane(symbols)
+    local wins = { a, b }
+    local views = {
+      { ft = project, min_size = { height = 20, width = 110 } },
+      { ft = symbols, min_size = { height = 20, width = 60 } },
+    }
+    local function settle()
+      assert.is_true(vim.wait(1000, function()
+        return not animate.is_active()
+      end))
+    end
+    local opts = { options = { top = { min_size = 12 } } }
+    setup_edges({ top = { views = views }, left = { active = true, views = { settings } } }, opts)
+    check("height", wins, { 6, 6 })
+    check("width", wins, { 70, 69 })
+    resize(a, "height", 2)
+    check("height", wins, { 8, 8 })
+    setup_edges(
+      { top = { active = true, views = views } },
+      vim.tbl_extend("force", opts, { animate = { enabled = true, fps = 60, cps = 6000 } })
+    )
+    settle()
+    assert.is_false(interactive.enabled(bar("top")))
+    bar("top"):equalize()
+    layout.update()
+    settle()
+    check("height", wins, { 6, 6 })
+    check("width", wins, { 70, 69 })
+    resize(b, "height", 2)
+    settle()
+    check("height", wins, { 8, 8 })
+  end)
+
+  case("validates malformed edgebar min_size with its options path", function()
+    for _, bad in ipairs({ false, "5", {}, 0, -1, 0.5, math.huge, 0 / 0 }) do
+      local ok, err = pcall(require("edgy").setup, { options = { right = { min_size = bad } } })
+      assert.is_false(ok)
+      assert.is_truthy(tostring(err):find("options.right.min_size", 1, true), tostring(err))
+    end
+  end)
+
+  case("validates malformed min_size with the failing view field path", function()
+    local bad = {
+      { false, "min_size" },
+      { 12, "min_size" },
+      { { width = "12" }, "min_size.width" },
+      { { height = 0.5 }, "min_size.height" },
+      { { width = -2 }, "min_size.width" },
+      { { height = 0 }, "min_size.height" },
+      { { height = math.huge }, "min_size.height" },
+      { { depth = 1 }, "min_size" },
+    }
+    for _, entry in ipairs(bad) do
+      local ok, err = pcall(setup_edges, {
+        right = { active = true, views = { settings, { ft = symbols, min_size = entry[1] } } },
+      })
+      assert.is_false(ok)
+      assert.is_truthy(tostring(err):find(entry[2], 1, true), tostring(err))
+    end
+  end)
+
+  case("isolates min_size overrides across tabs and opted-in positions", function()
+    local first_tab = api.nvim_get_current_tabpage()
+    local a, b = pane(project), pane(right_ft)
+    setup_edges({
+      left = { active = true, views = { { ft = project, min_size = { width = 30 } } } },
+      right = { active = true, views = { { ft = right_ft, min_size = { width = 35 } } } },
+    })
+    resize(a, "width", 7)
+    check("width", { a, b }, { 37, 35 })
+    local retained = window(a)
+
+    vim.cmd("tabnew")
+    local second_tab = api.nvim_get_current_tabpage()
+    local c, d = pane(project), pane(right_ft)
+    layout.update()
+    check("width", { c, d }, { 30, 35 })
+    check_stale(retained, { a, b, c, d })
+    resize(d, "width", 7)
+    check("width", { c, d }, { 30, 42 })
+
+    api.nvim_set_current_tabpage(first_tab)
+    layout.update()
+    check("width", { a, b }, { 37, 35 })
+    bar("left"):equalize()
+    layout.update()
+    check("width", { a, b }, { 30, 35 })
+    api.nvim_set_current_tabpage(second_tab)
+    layout.update()
+    check("width", { c, d }, { 30, 42 })
+  end)
+
   case("reconciles horizontal split allocations when the terminal shrinks and regrows", function()
     local a, b, stock = pane(project), pane(symbols), pane(right_ft)
     setup_edges({
@@ -859,11 +1317,85 @@ describe("interactive resize", function()
     check("width", { stock }, { 22 })
   end)
 
+  case("restores configured minima after a terminal budget change with a competing edge", function()
+    local a, b, stock = pane(project), pane(symbols), pane(right_ft)
+    setup_edges({
+      top = {
+        active = true,
+        views = {
+          { ft = project, min_size = { width = 55, height = 9 } },
+          { ft = symbols, min_size = { width = 55 } },
+        },
+      },
+      left = { views = { { ft = right_ft, min_size = { width = 70 } } } },
+    })
+    local wins = { a, b }
+    resize(stock, "width", 2)
+    check("width", { stock }, { 22 })
+    check("height", wins, { 9, 9 })
+    check("width", wins, { 58, 58 })
+    terminal_resize(81)
+    -- 81 - 22 - two separators = 57. Equal remainders go to the first pane.
+    check("width", wins, { 29, 28 })
+    check_split_positions("top", wins)
+    resize(a, "width", 100)
+    check("width", wins, { 56, 1 })
+    resize(a, "width", -3)
+    check("width", wins, { 53, 4 })
+    terminal_resize(140)
+    local recovered = dimensions("width", wins)
+    assert.are.equal(116, recovered[1] + recovered[2])
+    assert.is_true(recovered[1] >= 55 and recovered[2] >= 55)
+    check("width", wins, recovered)
+    check("height", wins, { 9, 9 })
+    check("width", { stock }, { 22 })
+    resize(a, "width", 100)
+    check("width", wins, { 61, 55 })
+    check_split_positions("top", wins)
+  end)
+
+  case("reconciles competing shared min_size without retrying until the terminal grows", function()
+    local a, b = pane(project), pane(symbols)
+    local c, d = pane(right_ft), pane(settings)
+    local wins = { a, b, c, d }
+    setup_edges({
+      left = { active = true, views = { { ft = project, min_size = { width = 64 } }, symbols } },
+      right = { active = true, views = { { ft = right_ft, min_size = { width = 37 } }, settings } },
+    }, { options = { left = { min_size = 20 }, right = { min_size = 20 } } })
+    check("width", wins, { 64, 64, 37, 37 })
+    terminal_resize(85)
+    local left, _, right = unpack(dimensions("width", wins))
+    assert.is_true(left >= 20 and right >= 20)
+    assert.is_true(left < 64 or right < 37)
+    local accepted = { left, left, right, right }
+    check("width", wins, accepted)
+    assert.are.equal(left, bar("left").bounds.width)
+    assert.are.equal(right, bar("right").bounds.width)
+
+    local set_width = api.nvim_win_set_width
+    local requests = {}
+    api.nvim_win_set_width = function(win, width)
+      requests[#requests + 1] = { win, width }
+      return set_width(win, width)
+    end
+    local ok, err = pcall(function()
+      layout.update()
+      layout.update()
+    end)
+    api.nvim_win_set_width = set_width
+    assert(ok, err)
+    assert.are.same({}, requests)
+    check("width", wins, accepted)
+
+    terminal_resize(140)
+    check("width", wins, { 64, 64, 37, 37 })
+  end)
+
   -- Keep the headless grid resize last: Neovim 0.12 can otherwise carry stale
   -- grid state into the next test even after the windows are closed.
   case("reconciles left width against a stock right sidebar when the terminal shrinks", function()
     local a, b, r = pane(project), pane(symbols), pane(right_ft)
-    setup({ project, symbols })
+    setup({ project, symbols }, { options = { left = { min_size = 20 } } })
     resize(r, "width", 6)
     check("width", { r }, { 30 })
     resize(a, "width", 75)

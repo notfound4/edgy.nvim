@@ -6,6 +6,7 @@ local View = require("edgy.view")
 ---@class Edgy.Edgebar.Opts
 ---@field views (Edgy.View.Opts|string)[]
 ---@field size? number|fun():number
+---@field min_size? integer
 ---@field interactive_resize? boolean
 ---@field wo? vim.wo
 
@@ -21,6 +22,8 @@ local wincmds = {
 ---@field views Edgy.View[]
 ---@field wins Edgy.Window[]
 ---@field size number|fun():number
+---@field min_size integer
+---@field explicit_size boolean
 ---@field interactive_resize boolean
 ---@field vertical boolean
 ---@field wo? vim.wo
@@ -32,8 +35,8 @@ local M = {}
 M.__index = M
 
 ---@class Edgy.Size
----@field width? number
----@field height? number
+---@field width? number|fun():number
+---@field height? number|fun():number
 
 ---@param size number | fun(): number
 ---@param max number
@@ -46,13 +49,16 @@ end
 
 ---@param pos Edgy.Pos
 ---@param opts Edgy.Edgebar.Opts
+---@param explicit_size? boolean
 ---@return Edgy.Edgebar
-function M.new(pos, opts)
+function M.new(pos, opts, explicit_size)
   local vertical = pos == "left" or pos == "right"
   local self = setmetatable({}, M)
   self.pos = pos
   self.views = {}
   self.size = opts.size or vertical and 30 or 10
+  self.min_size = opts.min_size or 1
+  self.explicit_size = explicit_size == true
   self.interactive_resize = opts.interactive_resize or false
   self.vertical = vertical
   self.wins = {}
@@ -61,7 +67,7 @@ function M.new(pos, opts)
   self.dirty = true
   self.bounds = { width = 0, height = 0 }
   for _, v in ipairs(opts.views) do
-    v = type(v) == "string" and { ft = v } or v
+    v = type(v) == "string" and { ft = v } or vim.deepcopy(v)
     ---@cast v Edgy.View.Opts
     table.insert(self.views, View.new(v, self))
   end

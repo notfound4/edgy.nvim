@@ -2,11 +2,16 @@ local Editor = require("edgy.editor")
 local Util = require("edgy.util")
 local Window = require("edgy.window")
 
+---@class Edgy.MinSize
+---@field width? integer
+---@field height? integer
+
 ---@class Edgy.View.Opts
 ---@field ft string
 ---@field filter? fun(buf:number, win:number):boolean?
 ---@field title? fun():string|string
 ---@field size? Edgy.Size
+---@field min_size? Edgy.MinSize
 -- When a view is pinned, it will always be shown
 -- in the edgebar, even if it has no windows.
 ---@field pinned? boolean
@@ -30,6 +35,13 @@ M.__index = M
 
 ---@param opts Edgy.View.Opts
 function M.new(opts, edgebar)
+  if opts.min_size ~= nil then
+    vim.validate({ min_size = { opts.min_size, "table" } })
+    for dim, value in pairs(opts.min_size) do
+      assert(dim == "width" or dim == "height", "min_size only supports width and height")
+      Util.validate_min_size("min_size." .. dim, value)
+    end
+  end
   local self = setmetatable(opts, M)
   self.edgebar = edgebar
   self.wins = {}

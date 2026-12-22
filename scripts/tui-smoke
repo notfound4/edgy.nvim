@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Run with: bash scripts/tui-smoke
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+for command in nvim tmux timeout; do
+  command -v "$command" >/dev/null || { echo "Missing dependency: $command" >&2; exit 1; }
+done
+
+# Short private paths also leave room for the Unix socket path length limit.
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/edgy-tui.XXXXXXXX")
+tmux_cmd=(tmux -f /dev/null -S "$tmp/tmux")
+cleanup() {
+  local status=$?
+  if (( status != 0 )); then
+    "${tmux_cmd[@]}" capture-pane -pt smoke -S -80 >&2 || true
+  fi
+  "${tmux_cmd[@]}" kill-server 2>/dev/null || true
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+
+export EDGY_TUI_SMOKE_ROOT="$root"
+export XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data"
+export XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache"
+unset NVIM NVIM_APPNAME TMUX TMUX_PANE
+"${tmux_cmd[@]}" new-session -d -s smoke -x 140 -y 40 \
+  nvim --clean -i NONE --listen "$tmp/nvim" -S "$root/tests/tui_smoke.lua"
+
+rpc() {
+  timeout 6s nvim --clean --server "$tmp/nvim" --remote-expr "$1"
+}
+
+for (( attempt = 0; attempt < 100; attempt++ )); do
+  if [[ -S "$tmp/nvim" ]] && [[ $(rpc 'exists("g:edgy_tui_smoke_ready")' 2>/dev/null) == 1 ]]; then
+    break
+  fi
+  sleep 0.05
+done
+
+stage() {
+  local result
+  result=$(rpc "luaeval('_G.edgy_tui_smoke(_A)', '$1')") || return
+  if [[ "$result" != "ok" ]]; then
+    printf '%s: %s\n' "$1" "$result" >&2
+    return 1
+  fi
+  printf 'PASS %s\n' "$1"
+}
+
+stage initial
+"${tmux_cmd[@]}" resize-window -t smoke -x 81 -y 40
+stage shrink
+"${tmux_cmd[@]}" resize-window -t smoke -x 140 -y 40
+stage regrow
+stage collapse
+stage reopen
+stage independent_resets
+stage manual

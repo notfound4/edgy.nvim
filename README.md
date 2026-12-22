@@ -69,12 +69,12 @@ vim.opt.splitkeep = "screen"
   right = {}, ---@type (Edgy.View.Opts|string)[]
   top = {}, ---@type (Edgy.View.Opts|string)[]
 
-  ---@type table<Edgy.Pos, {size:integer | fun():integer, wo?:vim.wo, interactive_resize?:boolean}>
+  ---@type table<Edgy.Pos, {size?:number | fun():number, min_size?:integer, wo?:vim.wo, interactive_resize?:boolean}>
   options = {
-    left = { size = 30, interactive_resize = false },
-    bottom = { size = 10, interactive_resize = false },
-    right = { size = 30, interactive_resize = false },
-    top = { size = 10, interactive_resize = false },
+    left = { size = 30, min_size = 1, interactive_resize = false },
+    bottom = { size = 10, min_size = 1, interactive_resize = false },
+    right = { size = 30, min_size = 1, interactive_resize = false },
+    top = { size = 10, min_size = 1, interactive_resize = false },
   },
   -- edgebar animations
   animate = {
@@ -184,7 +184,8 @@ vim.opt.splitkeep = "screen"
 | **ft**        | `string`                       | File type of the view                                                                                       |
 | **filter**    | `fun(buf:buffer, win:window)?` | Optional function to filter buffers and windows                                                             |
 | **title**     | `string?` or `fun():string`    | Optional title of the view. Defaults to the capitalized filetype                                            |
-| **size**      | `number` or `fun():number`     | Size of the short edge of the edgebar. For edgebars, this is the minimum width. For panels, minimum height. |
+| **size**      | `{ width?, height? }`         | Preferred dimensions with interactive resizing; stock sizing uses the shared dimension as a minimum.        |
+| **min_size**  | `{ width?: integer, height?: integer }` | Optional per-view minimum dimensions for [interactive resizing](#interactive-resizing).          |
 | **pinned**    | `boolean?`                     | If true, the view will always be shown in the edgebar even when it has no windows                           |
 | **collapsed** | `boolean?`                     | If true, the view will be initially closed/collapsed in the edgebar                                         |
 | **open**      | `fun()` or `string`            | Function or command to open a pinned view                                                                   |
@@ -219,20 +220,51 @@ win.view.edgebar:equalize() -- reset both dimensions
 
 The **shared** dimension sizes the whole bar: width for left/right, height for top/bottom. The **individual** dimension sizes each pane: height for left/right, width for top/bottom. Consumers that detect the capability can still use `require("edgy.resize").enabled(edgebar)`.
 
-#### Configured minimum shared size
+#### Preferred sizes and minimum sizes
 
-`options.<pos>.size` remains the configured minimum for the edgebar's shared dimension, not an exact size. A visible view's `view.size[shared]` is also a shared-dimension minimum. As in stock Edgy, the effective minimum is the largest applicable configured value.
+On interactive edgebars, `options.<pos>.size` is the preferred shared size and `view.size` gives preferred view dimensions. Integer, fractional and function-based preferences use the existing size resolution. Shared fractions are based on terminal columns or lines. For the shared preference, only expanded visible views contribute:
 
-Manual shared resizing never intentionally targets a value below this minimum, and resetting restores the configured lower-bounded sizing. Neovim can still accept a smaller size when the editor geometry is over-constrained; Edgy then uses that accepted geometry as the next resize baseline.
+| Explicit edgebar `size` | Expanded visible view preferences | Shared preference |
+| --- | --- | --- |
+| No | None | Built-in default: 30 columns or 10 rows |
+| No | Present | Largest view preference |
+| Yes | None | Explicit edgebar preference |
+| Yes | Present | Larger of the explicit edgebar preference and the largest view preference |
 
-A view's configured `size[individual]` remains a requested individual size. It is not a new per-view minimum option.
+Omitting `size` is different from explicitly supplying the default value. This sidebar starts at 20% of terminal width (28 columns at 140 columns) but can shrink to five columns:
+
+```lua
+require("edgy").setup({
+  animate = { enabled = false },
+  options = {
+    left = { interactive_resize = true, min_size = 1 }, -- `size` intentionally omitted
+  },
+  left = {
+    { ft = "example_tree", size = { width = 0.2, height = 0.5 }, min_size = { width = 5, height = 10 } },
+  },
+})
+```
+
+`options.<pos>.min_size` is a scalar shared minimum and defaults to one cell. `view.min_size` supplies optional per-axis minima. Both take positive integer cell counts, not fractions or functions. As with the allocation targets, height **includes the winbar** if present, but not statuslines or split separators. Width excludes the vertical split separator. Stock sizing, including the animation-enabled fallback, keeps its old `size` semantics and ignores valid `min_size` settings.
+
+- **Shared:** The minimum is the largest of the edgebar minimum, expanded visible views' `min_size` on the shared axis, and natural geometry. Automatic sizing raises a smaller preference to this minimum when feasible.
+- **Individual:** Each expanded pane requests at least the larger of its `min_size` on the individual axis and its natural minimum. A smaller preference cannot override a feasible minimum.
+- **Natural geometry:** An expanded pane normally needs at least one column and one row of content, plus one row if it has a winbar. A winbar can truncate horizontally.
+- **Collapse and reopening:** Hidden panes and pinned placeholders keep their physical footprints when space permits but do not contribute expanded preferences or minima. Reopening a pane reapplies its expanded settings. Edgy does not collapse panes to make the bounds fit.
+
+**Migrating an interactive configuration:** If you used `options.left.size = 30` as a hard floor, add `options.left.min_size = 30`; keep `size = 30` if you also want that explicit preference. If a view used `size.width = 25` to impose a floor, set `min_size.width = 25` on that view. No migration is needed for stock positions.
+
+#### When minima do not fit
+
+The individual allocator reserves natural minima and collapsed footprints when possible. It divides the remaining space proportionally to each pane's requested increase above its natural minimum, rounding to whole cells and breaking ties in layout order. If even the natural minima and footprints do not fit, Edgy trims the footprints first, then degrades to the geometry Neovim can represent.
+
+In an over-constrained individual layout, an explicit resize can redistribute space down to the natural minima rather than being blocked by the proportional starting sizes. Neovim's accepted sizes become the next resize baseline; rejected deltas do not accumulate. Edgy reapplies full minima when the budget permits. For a shared dimension, Neovim may clamp the entire bar, especially when bars compete; Edgy uses the accepted size and retries a blocked configured floor when the available geometry changes. There is no global allocation pass across bars.
 
 #### Shared and individual resizing
 
-- A shared resize starts from Neovim's current accepted dimension and uses one manual value per tab and edgebar position. After every edgebar finishes resizing, the saved value is reconciled with the geometry Neovim actually accepted. This prevents delayed reversal at either limit and prevents one sibling's stale request from holding the whole bar open.
+- A shared resize starts from Neovim's current accepted dimension and can move below or above the preference, between the effective minimum and the available geometry. One accepted manual value is kept per tab and edgebar position. Rejected requests do not accumulate, so reversing at a limit takes effect immediately when there is room.
 - An individual resize tries the nearest visible, eligible pane below, then above on left/right bars, or right, then left on top/bottom bars. Hidden panes and pinned placeholders are skipped: they reserve one row in left/right bars, or their title's display width plus three columns in top/bottom bars, when space permits. Growth is bounded by the neighbor's minimum; shrinking is bounded by the active pane's minimum.
 - Only one neighbor participates per call. A partial transfer is clamped, and the policy does not cascade to a more distant pane. Other panes keep their sizes.
-- Initial allocation reserves feasible minima before dividing the remaining space among configured and automatic panes. A visible pane needs one column on top/bottom bars, excluding the split separator. On left/right bars it needs one row, or two with a winbar. A winbar can truncate horizontally and does not add to the width minimum. Separators and statuslines take separate space; a small terminal or competing bars can reduce the available budget.
 
 #### Reset and lifecycle
 
@@ -244,12 +276,14 @@ A view's configured `size[individual]` remains a requested individual size. It i
 | Terminal resize | Reconciled with the accepted, clamped geometry | Refit to the new available budget |
 | Tab switch/close | Restored per tab; closed tabs pruned on refresh | Restored per tab; closed tabs pruned on refresh |
 
+Without a manual shared size, initial layout, resets, equalization and layout refreshes use the current shared preference. A new or expanded pane's higher preference does not replace a manual size. Its higher minimum can temporarily raise the accepted size; when that minimum no longer applies, the saved manual size still governs.
+
 Direct writes to `vim.w.edgy_width` or `vim.w.edgy_height` are not consumer inputs to this policy; use `Window:resize()` instead.
 
 #### Current limitations and future evolutions
 
 - **Animation:** if `animate.enabled = true`, Edgy warns once and retains stock resizing. Animated target reconciliation is a future evolution.
-- **Configurable per-view minima:** supported only for the shared dimension. Individual minima follow the geometry rules above.
+- **Bounds:** Configurable maxima and dynamic minima are not supported. Neovim has the final say when the grid or competing splits cannot honor all bounds.
 - **Membership persistence:** preserving individual manual allocations across hide/show, close/reopen, and other membership changes is a future evolution. This iteration deliberately resets them while retaining the shared manual size.
 
 ## 🚀 Usage
